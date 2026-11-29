@@ -58,7 +58,11 @@ class WishlistService:
 
     async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
         account = await self.account_queries.get(account_id)
-        if account is None or account.user_id != actor.id:
+        if account is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        # Accounts have no visibility column: every one is family-shared.
+        if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
 
     async def create_wishlist(
@@ -96,7 +100,10 @@ class WishlistService:
         self, actor: User, wishlist_id: uuid.UUID
     ) -> Wishlist:
         wishlist = await self.wishlists.get(wishlist_id)
-        if wishlist is None or wishlist.user_id != actor.id:
+        if wishlist is None:
+            raise WishlistNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(wishlist.user_id, wishlist.visibility):
             raise WishlistNotFoundError
         return wishlist
 
@@ -152,12 +159,12 @@ class WishlistService:
         self, actor: User, wishlist_id: uuid.UUID, **fields: object
     ) -> Wishlist:
         """
-        Update fields on a wishlist owned by ``actor``.
+        Update fields on a wishlist ``actor`` may edit.
 
         :param actor: user requesting the update.
         :param wishlist_id: wishlist to update.
         :param fields: field values to set.
-        :raises WishlistNotFoundError: if it isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if ``actor`` may not edit it.
         :return: the updated wishlist.
         """
         await self._get_owned_wishlist(actor, wishlist_id)
@@ -165,11 +172,11 @@ class WishlistService:
 
     async def delete_wishlist(self, actor: User, wishlist_id: uuid.UUID) -> None:
         """
-        Delete a wishlist owned by ``actor``, and its items (cascade).
+        Delete a wishlist ``actor`` may edit, and its items (cascade).
 
         :param actor: user requesting the deletion.
         :param wishlist_id: wishlist to delete.
-        :raises WishlistNotFoundError: if it isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if ``actor`` may not edit it.
         """
         await self._get_owned_wishlist(actor, wishlist_id)
         await self.wishlists.delete(wishlist_id)
@@ -200,9 +207,11 @@ class WishlistService:
         repeat_until: date | None = None,
         visibility: Visibility | None = None,
         account_id: uuid.UUID | None = None,
+        description: str | None = None,
+        link: str | None = None,
     ) -> WishlistItem:
         """
-        Add a planned item to a wishlist owned by ``actor``.
+        Add a planned item to a wishlist ``actor`` may edit.
 
         :param actor: user requesting the change.
         :param wishlist_id: parent wishlist.
@@ -215,8 +224,10 @@ class WishlistService:
         :param repeat_until: last date a repeat may start on, if any.
         :param visibility: override the wishlist's own default, if set.
         :param account_id: account the purchase is planned against, if known.
-        :raises WishlistNotFoundError: if the wishlist isn't owned by ``actor``.
-        :raises InvalidAccountError: if ``account_id`` isn't ``actor``'s.
+        :param description: free-text note.
+        :param link: URL of the product/offer, if any.
+        :raises WishlistNotFoundError: if ``actor`` may not edit the wishlist.
+        :raises InvalidAccountError: if ``account_id`` is outside the family.
         :raises InvalidRepeatError: if ``frequency`` is set without ``planned_date``.
         :return: the created item.
         """
@@ -236,26 +247,31 @@ class WishlistService:
             repeat_anchor_day=anchor_day,
             visibility=visibility,
             account_id=account_id,
+            description=description,
+            link=link,
         )
 
     async def _get_owned_item(self, actor: User, item_id: uuid.UUID) -> WishlistItem:
         item = await self.items.get(item_id)
         if item is None:
             raise WishlistNotFoundError
-        await self._get_owned_wishlist(actor, item.wishlist_id)
+        wishlist = await self._get_owned_wishlist(actor, item.wishlist_id)
+        effective = item.visibility or wishlist.visibility
+        if actor.id != wishlist.user_id and effective != Visibility.FAMILY:
+            raise WishlistNotFoundError
         return item
 
     async def update_item(
         self, actor: User, item_id: uuid.UUID, **fields: object
     ) -> WishlistItem:
         """
-        Update a planned item on a wishlist owned by ``actor``.
+        Update a planned item ``actor`` may edit.
 
         :param actor: user requesting the update.
         :param item_id: item to update.
         :param fields: field values to set.
-        :raises WishlistNotFoundError: if it doesn't exist or its wishlist
-            isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if it doesn't exist or ``actor``
+            may not edit it.
         :raises InvalidAccountError: if ``account_id`` isn't ``actor``'s.
         :raises InvalidRepeatError: if the item would repeat without a date.
         :return: the updated item.
@@ -275,12 +291,12 @@ class WishlistService:
 
     async def delete_item(self, actor: User, item_id: uuid.UUID) -> None:
         """
-        Delete a planned item from a wishlist owned by ``actor``.
+        Delete a planned item ``actor`` may edit.
 
         :param actor: user requesting the deletion.
         :param item_id: item to delete.
-        :raises WishlistNotFoundError: if it doesn't exist or its wishlist
-            isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if it doesn't exist or ``actor``
+            may not edit it.
         """
         await self._get_owned_item(actor, item_id)
         await self.items.delete(item_id)
@@ -289,7 +305,7 @@ class WishlistService:
         self, actor: User, item_id: uuid.UUID, target_wishlist_id: uuid.UUID
     ) -> WishlistItem:
         """
-        Move a planned item to another wishlist ``actor`` owns.
+        Move a planned item to another wishlist ``actor`` may edit.
 
         ``status`` is untouched -- a transfer is an event (the item's
         ``wishlist_id`` changing), not a resting state.
@@ -297,10 +313,9 @@ class WishlistService:
         :param actor: user requesting the transfer.
         :param item_id: item to move.
         :param target_wishlist_id: wishlist to move it to.
-        :raises WishlistNotFoundError: if the item's current wishlist
-            isn't owned by ``actor``.
-        :raises InvalidTargetWishlistError: if ``target_wishlist_id``
-            isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if ``actor`` may not edit the item.
+        :raises InvalidTargetWishlistError: if ``actor`` may not edit
+            ``target_wishlist_id``.
         :return: the updated item.
         """
         await self._get_owned_item(actor, item_id)
@@ -321,8 +336,8 @@ class WishlistService:
 
         :param actor: user requesting the candidates.
         :param item_id: item to suggest candidates for.
-        :raises WishlistNotFoundError: if it doesn't exist or its wishlist
-            isn't owned by ``actor``.
+        :raises WishlistNotFoundError: if it doesn't exist or ``actor``
+            may not edit it.
         :return: candidate spents, most recent first.
         """
         item = await self._get_owned_item(actor, item_id)
@@ -358,10 +373,9 @@ class WishlistService:
             ``account_id`` falls back to the item's own planned account
             and is **required** if neither is set. ``category_id``/``amount``/
             ``spent_at``/``visibility`` fall back to the item's own values if omitted.
-        :raises WishlistNotFoundError: if the item's wishlist isn't
-            owned by ``actor``.
-        :raises InvalidSpentError: if ``existing_spent_id`` isn't owned
-            by ``actor``.
+        :raises WishlistNotFoundError: if ``actor`` may not edit the item.
+        :raises InvalidSpentError: if ``actor`` may not edit
+            ``existing_spent_id``.
         :raises MissingAccountError: if creating a new spent without an
             ``account_id`` override and the item has none planned.
         :return: the realised item; a repeating item stays ``PLANNED`` and
@@ -409,3 +423,78 @@ class WishlistService:
                     status=PlanStatus.PLANNED, planned_date=start, planned_date_to=end
                 )
         return cast(WishlistItem, await self.items.update(item.id, **changes))
+
+    async def _get_visible_item(self, actor: User, item_id: uuid.UUID) -> WishlistItem:
+        item = await self.items.get(item_id)
+        if item is None:
+            raise WishlistNotFoundError
+        wishlist = await self.get_visible(actor, item.wishlist_id)
+        effective = item.visibility or wishlist.visibility
+        if actor.id != wishlist.user_id and effective != Visibility.FAMILY:
+            raise WishlistNotFoundError
+        return item
+
+    async def attach_spents(
+        self, actor: User, item_id: uuid.UUID, spent_ids: list[uuid.UUID]
+    ) -> list[Spent]:
+        """
+        Link several existing spents to one planned item.
+
+        Lets one item (e.g. "Bills") collect many real spents
+        (electricity, gas, ...). The item's ``status`` is untouched --
+        realising stays a separate, explicit step. A spent linked to
+        another item is moved to this one.
+
+        :param actor: user requesting the change.
+        :param item_id: item to attach the spents to.
+        :param spent_ids: spents to attach.
+        :raises WishlistNotFoundError: if ``actor`` may not edit the item.
+        :raises InvalidSpentError: if ``actor`` may not edit any of the
+            spents -- nothing is attached in that case.
+        :return: every spent now attached to the item that ``actor`` can see.
+        """
+        item = await self._get_owned_item(actor, item_id)
+        for spent_id in dict.fromkeys(spent_ids):
+            try:
+                await self.spent_service.get_editable(actor, spent_id)
+            except SpentNotFoundError as exc:
+                raise InvalidSpentError from exc
+        for spent_id in dict.fromkeys(spent_ids):
+            await self.spent_service.update(actor, spent_id, wishlist_item_id=item.id)
+        return await self.spent_service.list_for_wishlist_item(actor, item.id)
+
+    async def detach_spent(
+        self, actor: User, item_id: uuid.UUID, spent_id: uuid.UUID
+    ) -> None:
+        """
+        Unlink one spent from a planned item, keeping the spent itself.
+
+        :param actor: user requesting the change.
+        :param item_id: item the spent is attached to.
+        :param spent_id: spent to detach.
+        :raises WishlistNotFoundError: if ``actor`` may not edit the item.
+        :raises InvalidSpentError: if the spent isn't attached to the item
+            or ``actor`` may not edit it.
+        """
+        item = await self._get_owned_item(actor, item_id)
+        try:
+            spent = await self.spent_service.get_editable(actor, spent_id)
+        except SpentNotFoundError as exc:
+            raise InvalidSpentError from exc
+        if spent.wishlist_item_id != item.id:
+            raise InvalidSpentError
+        await self.spent_service.update(actor, spent_id, wishlist_item_id=None)
+        if item.realised_spent_id == spent_id:
+            await self.items.update(item.id, realised_spent_id=None)
+
+    async def list_item_spents(self, actor: User, item_id: uuid.UUID) -> list[Spent]:
+        """
+        List the spents attached to a planned item.
+
+        :param actor: user requesting the list.
+        :param item_id: item to list spents for.
+        :raises WishlistNotFoundError: if ``actor`` may not see the item.
+        :return: attached spents ``actor`` may see, most recent first.
+        """
+        item = await self._get_visible_item(actor, item_id)
+        return await self.spent_service.list_for_wishlist_item(actor, item.id)

@@ -23,7 +23,7 @@ from app.services.visibility_service import VisibilityService
 
 
 class AccountNotOwnedError(Exception):
-    """Raised when a user acts on an account they don't own."""
+    """Raised when a user acts on an account outside their family."""
 
 
 class AccountInUseError(Exception):
@@ -93,12 +93,16 @@ class AccountService:
             raise UnsupportedCurrencyError
 
     async def _check_parent(
-        self, user: User, parent_account_id: uuid.UUID, *, child_id: uuid.UUID | None
+        self,
+        owner_id: uuid.UUID,
+        parent_account_id: uuid.UUID,
+        *,
+        child_id: uuid.UUID | None,
     ) -> None:
         if parent_account_id == child_id:
             raise InvalidParentAccountError
         parent = await self.accounts.get(parent_account_id)
-        if parent is None or parent.user_id != user.id:
+        if parent is None or parent.user_id != owner_id:
             raise InvalidParentAccountError
         if parent.parent_account_id is not None:
             raise NestedSubAccountError
@@ -146,7 +150,7 @@ class AccountService:
         if parent_account_id is not None:
             if source is not None:
                 raise SubAccountCannotImportError
-            await self._check_parent(user, parent_account_id, child_id=None)
+            await self._check_parent(user.id, parent_account_id, child_id=None)
         account = await self.accounts.create(
             user_id=user.id,
             name=name,
@@ -170,24 +174,25 @@ class AccountService:
         self, user: User, account_id: uuid.UUID, **fields: object
     ) -> Account:
         """
-        Update fields on an account owned by ``user``.
+        Update fields on an account of ``user`` or of their family.
 
         :param user: user requesting the update.
         :param account_id: account to update.
         :param fields: field values to set.
-        :raises AccountNotOwnedError: if the account isn't ``user``'s.
+        :raises AccountNotOwnedError: if the account is outside the family.
         :raises InvalidAccountSourceError: if ``source`` is set to
             ``market_bill``.
         :raises UnknownAccountSourceError: if ``source`` matches no known
             statement source.
         :raises UnsupportedCurrencyError: if ``currency`` isn't active.
-        :raises InvalidParentAccountError: if the new parent isn't ``user``'s.
+        :raises InvalidParentAccountError: if the new parent isn't owned by
+            the account's own owner.
         :raises NestedSubAccountError: if the change would nest sub-accounts.
         :raises SubAccountCannotImportError: if a sub-account ends up with a
             ``source``.
         :return: the updated account.
         """
-        account = await self._get_owned(user, account_id)
+        account = await self._get_visible(user, account_id)
         if "source" in fields:
             code = cast(str | None, fields.pop("source"))
             fields["source_id"] = await self._resolve_source(code)
@@ -199,9 +204,9 @@ class AccountService:
                 raise SubAccountCannotImportError
             if "parent_account_id" in fields:
                 await self._check_parent(
-                    user, cast(uuid.UUID, parent_id), child_id=account_id
+                    account.user_id, cast(uuid.UUID, parent_id), child_id=account_id
                 )
-        # _get_owned above already confirmed the row exists.
+        # _get_visible above already confirmed the row exists.
         updated = cast(Account, await self.accounts.update(account_id, **fields))
         await self.accounts.session.refresh(updated)
         return updated
@@ -212,7 +217,7 @@ class AccountService:
 
         :param user: user requesting the archive.
         :param account_id: account to archive.
-        :raises AccountNotOwnedError: if the account isn't ``user``'s.
+        :raises AccountNotOwnedError: if the account is outside the family.
         :return: the archived account.
         """
         return await self.update(user, account_id, is_active=False)
@@ -223,7 +228,7 @@ class AccountService:
 
         :param user: user requesting the restore.
         :param account_id: account to restore.
-        :raises AccountNotOwnedError: if the account isn't ``user``'s.
+        :raises AccountNotOwnedError: if the account is outside the family.
         :return: the restored account.
         """
         return await self.update(user, account_id, is_active=True)
@@ -234,11 +239,11 @@ class AccountService:
 
         :param user: user requesting the deletion.
         :param account_id: account to delete.
-        :raises AccountNotOwnedError: if the account isn't ``user``'s.
+        :raises AccountNotOwnedError: if the account is outside the family.
         :raises AccountInUseError: if a spent/income still references it
             -- archive it instead.
         """
-        await self._get_owned(user, account_id)
+        await self._get_visible(user, account_id)
         try:
             await self.accounts.delete(account_id)
         except IntegrityError as exc:
@@ -308,15 +313,15 @@ class AccountService:
         Records the difference as a new append-only adjustment, so the
         caller states what the balance should be, not the delta.
 
-        :param user: the account's owner.
+        :param user: the account's owner or a member of their family.
         :param account_id: account to correct.
         :param target_balance: what the balance should be now.
         :param as_of: date of the adjustment; defaults to today.
         :param reason: free-text note.
-        :raises AccountNotOwnedError: if the account isn't ``user``'s.
+        :raises AccountNotOwnedError: if the account is outside the family.
         :return: the created adjustment.
         """
-        account = await self._get_owned(user, account_id)
+        account = await self._get_visible(user, account_id)
         delta = target_balance - await self._balance_of(account)
         return await self.adjustments.create(
             user_id=user.id,
@@ -361,3 +366,25 @@ class AccountService:
             - await self.transfers.sum_out(account.id)
             + await self.adjustments.sum_for_account(account.id)
         )
+
+    async def total_balance(
+        self, user: User, *, scope: str = "family", include_inactive: bool = False
+    ) -> Decimal:
+        """
+        Sum today's balance over every account ``user`` may see.
+
+        Amounts are added as-is, without currency conversion -- the same
+        convention as :class:`~app.services.report_service.ReportService`.
+
+        :param user: user requesting the total.
+        :param scope: ``"me"`` or ``"family"``.
+        :param include_inactive: whether to include archived accounts.
+        :return: the summed balance, ``0`` if there are no accounts.
+        """
+        accounts = await self.list_for_user(
+            user, scope=scope, include_inactive=include_inactive
+        )
+        total = Decimal(0)
+        for account in accounts:
+            total += await self._balance_of(account)
+        return total

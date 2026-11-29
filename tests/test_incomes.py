@@ -1,4 +1,5 @@
-from httpx import AsyncClient
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from starlette import status
 
 
@@ -128,3 +129,40 @@ async def test_list_filters_by_date_range(client: AsyncClient) -> None:
 
     assert len(response.json()) == 1
     assert response.json()[0]["amount"] == "200.00"
+
+
+async def test_family_member_edits_and_deletes_shared_income(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A FAMILY-visibility income is writable by any family member."""
+    await _register_and_login(client, "inc9owner@example.com")
+    account_id = await _create_account(client)
+    category_id = await _salary_category_id(client)
+    await client.post("/api/v1/families", json={"name": "The Smiths"})
+    created = await client.post(
+        "/api/v1/incomes",
+        json={
+            "account_id": account_id,
+            "category_id": category_id,
+            "amount": "1000.00",
+            "received_at": "2026-11-01",
+            "visibility": "family",
+        },
+    )
+    income_id = created.json()["id"]
+
+    async with AsyncClient(
+        transport=ASGITransport(fastapi_app), base_url="http://test", timeout=2.0
+    ) as member:
+        await _register_and_login(member, "inc9member@example.com")
+        member_user_id = (await member.get("/api/v1/users/me")).json()["id"]
+        await client.post("/api/v1/families/members", json={"user_id": member_user_id})
+
+        patch = await member.patch(
+            f"/api/v1/incomes/{income_id}", json={"amount": "1100.00"}
+        )
+        delete = await member.delete(f"/api/v1/incomes/{income_id}")
+
+    assert patch.status_code == status.HTTP_200_OK
+    assert patch.json()["amount"] == "1100.00"
+    assert delete.status_code == status.HTTP_204_NO_CONTENT

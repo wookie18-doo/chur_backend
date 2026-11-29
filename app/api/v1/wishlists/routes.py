@@ -12,6 +12,8 @@ from app.api.v1.wishlists.schema import (
     WishlistItemCreate,
     WishlistItemRead,
     WishlistItemRealise,
+    WishlistItemSpentRead,
+    WishlistItemSpentsAttach,
     WishlistItemTransfer,
     WishlistItemUpdate,
     WishlistRead,
@@ -107,7 +109,7 @@ async def update_wishlist(
     wishlist_service: WishlistService = Depends(get_wishlist_service),
 ) -> Wishlist:
     """
-    Update fields on a wishlist owned by the current user.
+    Update fields on a wishlist the current user may edit.
 
     :param wishlist_id: wishlist to update.
     :param payload: fields to change; omitted fields are left as-is.
@@ -135,7 +137,7 @@ async def delete_wishlist(
     wishlist_service: WishlistService = Depends(get_wishlist_service),
 ) -> None:
     """
-    Delete a wishlist owned by the current user, and its items.
+    Delete a wishlist the current user may edit, and its items.
 
     :param wishlist_id: wishlist to delete.
     :param user: the authenticated user.
@@ -185,7 +187,7 @@ async def add_wishlist_item(
     wishlist_service: WishlistService = Depends(get_wishlist_service),
 ) -> WishlistItem:
     """
-    Add a planned item to a wishlist owned by the current user.
+    Add a planned item to a wishlist the current user may edit.
 
     :param wishlist_id: parent wishlist.
     :param payload: item-creation payload.
@@ -207,6 +209,8 @@ async def add_wishlist_item(
             repeat_until=payload.repeat_until,
             visibility=payload.visibility,
             account_id=payload.account_id,
+            description=payload.description,
+            link=payload.link,
         )
     except WishlistNotFoundError as exc:
         raise HTTPException(
@@ -215,7 +219,7 @@ async def add_wishlist_item(
     except InvalidAccountError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="account_id must name one of your own accounts.",
+            detail="account_id must name one of your family's accounts.",
         ) from exc
     except InvalidRepeatError as exc:
         raise HTTPException(
@@ -232,13 +236,13 @@ async def update_wishlist_item(
     wishlist_service: WishlistService = Depends(get_wishlist_service),
 ) -> WishlistItem:
     """
-    Update a planned item on a wishlist owned by the current user.
+    Update a planned item on a wishlist the current user may edit.
 
     :param item_id: item to update.
     :param payload: fields to change; omitted fields are left as-is.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
-    :raises HTTPException: 404, if it doesn't exist or isn't the user's.
+    :raises HTTPException: 404, if it doesn't exist or isn't editable.
     :return: the updated item.
     """
     try:
@@ -254,7 +258,7 @@ async def update_wishlist_item(
     except InvalidAccountError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="account_id must name one of your own accounts.",
+            detail="account_id must name one of your family's accounts.",
         ) from exc
     except InvalidRepeatError as exc:
         raise HTTPException(
@@ -270,12 +274,12 @@ async def delete_wishlist_item(
     wishlist_service: WishlistService = Depends(get_wishlist_service),
 ) -> None:
     """
-    Delete a planned item from a wishlist owned by the current user.
+    Delete a planned item from a wishlist the current user may edit.
 
     :param item_id: item to delete.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
-    :raises HTTPException: 404, if it doesn't exist or isn't the user's.
+    :raises HTTPException: 404, if it doesn't exist or isn't editable.
     """
     try:
         await wishlist_service.delete_item(cast(User, user.unwrap()), item_id)
@@ -313,7 +317,7 @@ async def transfer_wishlist_item(
     except InvalidTargetWishlistError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="target_wishlist_id must name one of your own wishlists.",
+            detail="target_wishlist_id must name a wishlist you may edit.",
         ) from exc
 
 
@@ -334,7 +338,7 @@ async def list_wishlist_item_candidates(
     :param item_id: item to suggest candidates for.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
-    :raises HTTPException: 404, if the item isn't the user's.
+    :raises HTTPException: 404, if the item isn't editable.
     :return: candidate spents, most recent first.
     """
     try:
@@ -380,10 +384,100 @@ async def realise_wishlist_item(
     except InvalidSpentError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="existing_spent_id must name one of your own spents.",
+            detail="existing_spent_id must name a spent you may edit.",
         ) from exc
     except MissingAccountError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="account_id is required when creating a new spent.",
+        ) from exc
+
+
+@router.get("/items/{item_id}/spents", response_model=list[WishlistItemSpentRead])
+async def list_wishlist_item_spents(
+    item_id: uuid.UUID,
+    user: RequestUser = Depends(require_auth),
+    wishlist_service: WishlistService = Depends(get_wishlist_service),
+) -> list[Spent]:
+    """
+    List the spents attached to a planned item.
+
+    :param item_id: item to list spents for.
+    :param user: the authenticated user.
+    :param wishlist_service: wishlist service.
+    :raises HTTPException: 404, if the item isn't visible.
+    :return: attached spents, most recent first.
+    """
+    try:
+        return await wishlist_service.list_item_spents(
+            cast(User, user.unwrap()), item_id
+        )
+    except WishlistNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
+        ) from exc
+
+
+@router.post("/items/{item_id}/spents", response_model=list[WishlistItemSpentRead])
+async def attach_wishlist_item_spents(
+    item_id: uuid.UUID,
+    payload: WishlistItemSpentsAttach,
+    user: RequestUser = Depends(require_auth),
+    wishlist_service: WishlistService = Depends(get_wishlist_service),
+) -> list[Spent]:
+    """
+    Attach several existing spents to one planned item.
+
+    :param item_id: item to attach the spents to.
+    :param payload: ids of the spents to attach.
+    :param user: the authenticated user.
+    :param wishlist_service: wishlist service.
+    :raises HTTPException: 404/400, see the service's own errors.
+    :return: every spent now attached to the item.
+    """
+    try:
+        return await wishlist_service.attach_spents(
+            cast(User, user.unwrap()), item_id, payload.spent_ids
+        )
+    except WishlistNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
+        ) from exc
+    except InvalidSpentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="spent_ids must only name spents you may edit.",
+        ) from exc
+
+
+@router.delete(
+    "/items/{item_id}/spents/{spent_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def detach_wishlist_item_spent(
+    item_id: uuid.UUID,
+    spent_id: uuid.UUID,
+    user: RequestUser = Depends(require_auth),
+    wishlist_service: WishlistService = Depends(get_wishlist_service),
+) -> None:
+    """
+    Detach one spent from a planned item, keeping the spent itself.
+
+    :param item_id: item the spent is attached to.
+    :param spent_id: spent to detach.
+    :param user: the authenticated user.
+    :param wishlist_service: wishlist service.
+    :raises HTTPException: 404, if the item or the attachment isn't found.
+    """
+    try:
+        await wishlist_service.detach_spent(
+            cast(User, user.unwrap()), item_id, spent_id
+        )
+    except WishlistNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
+        ) from exc
+    except InvalidSpentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Spent isn't attached to this item.",
         ) from exc

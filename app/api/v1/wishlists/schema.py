@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from app.db.sql.models.enums import PlanStatus, RecurrenceFrequency, Visibility
 
@@ -76,6 +76,8 @@ class WishlistItemRead(BaseModel):
     status: PlanStatus
     realised_spent_id: uuid.UUID | None = None
     account_id: uuid.UUID | None = None
+    description: str | None = None
+    link: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -94,6 +96,8 @@ class WishlistItemCreate(RepeatMixin):
     planned_date_to: date | None = None
     visibility: Visibility | None = None
     account_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+    link: str | None = Field(default=None, max_length=2048)
 
 
 class WishlistItemUpdate(RepeatMixin):
@@ -106,6 +110,8 @@ class WishlistItemUpdate(RepeatMixin):
     planned_date_to: date | None = None
     visibility: Visibility | None = None
     account_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+    link: str | None = Field(default=None, max_length=2048)
 
 
 class WishlistItemTransfer(BaseModel):
@@ -141,3 +147,24 @@ class WishlistItemRealise(BaseModel):
     amount: Decimal | None = None
     spent_at: date | None = None
     visibility: Visibility | None = None
+
+
+class WishlistItemSpentsAttach(BaseModel):
+    """Represents a request to attach existing spents to a wishlist item."""
+
+    spent_ids: list[uuid.UUID] = Field(min_length=1)
+
+
+class WishlistItemSpentRead(BaseModel):
+    """Represents a spent attached to a wishlist item."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    account_id: uuid.UUID
+    category_id: int
+    amount: Decimal
+    description: str | None = None
+    spent_at: date
+    visibility: Visibility

@@ -66,3 +66,5 @@ class WishlistItem(Base, table=True):
     frequency: RecurrenceFrequency | None = Field(default=None)
     repeat_until: date | None = Field(default=None)
     repeat_anchor_day: int | None = Field(default=None)
+    description: str | None = Field(default=None, max_length=500)
+    link: str | None = Field(default=None, max_length=2048)

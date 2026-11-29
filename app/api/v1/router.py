@@ -2,6 +2,7 @@ from fastapi.routing import APIRouter
 
 from app.api.v1 import (
     accounts,
+    analytic,
     categories,
     currencies,
     families,
@@ -36,3 +37,4 @@ v1_router.include_router(recurring.router)
 v1_router.include_router(imports.router)
 v1_router.include_router(statement_parsing.router)
 v1_router.include_router(statement_sources.router)
+v1_router.include_router(analytic.router)

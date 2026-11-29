@@ -286,3 +286,18 @@ class SpentQuery(SpentDAO):
             query = query.where(Spent.account_id == account_id)
         result = await self.session.exec(query)
         return list(result.all())
+
+    async def list_by_wishlist_item(self, wishlist_item_id: uuid.UUID) -> list[Spent]:
+        """
+        Fetch every spent attached to one wishlist item, any owner.
+
+        :param wishlist_item_id: wishlist item to look up.
+        :return: matching spents, most recent first.
+        """
+        query = (
+            select(Spent)
+            .where(Spent.wishlist_item_id == wishlist_item_id)
+            .order_by(col(Spent.spent_at).desc())
+        )
+        result = await self.session.exec(query)
+        return list(result.all())

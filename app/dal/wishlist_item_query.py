@@ -9,9 +9,13 @@ domain-specific lookups ``WishlistService`` needs on top of them.
 """
 
 import uuid
+from datetime import date
+
+from sqlmodel import and_, case, col, func, or_, select
 
 from app.dal.sql.wishlist_item_dao import WishlistItemDAO
-from app.db.sql.models.wishlist import WishlistItem
+from app.db.sql.models.enums import Visibility
+from app.db.sql.models.wishlist import Wishlist, WishlistItem
 
 
 class WishlistItemQuery(WishlistItemDAO):
@@ -25,3 +29,59 @@ class WishlistItemQuery(WishlistItemDAO):
         :return: its items.
         """
         return await self.retrieve(wishlist_id=wishlist_id)
+
+    async def list_for_range(
+        self,
+        requester_id: uuid.UUID,
+        owner_ids: set[uuid.UUID],
+        *,
+        date_from: date,
+        date_to: date,
+    ) -> list[WishlistItem]:
+        """
+        Fetch wishlist items planned within a date range.
+
+        An item's window is its own ``planned_date``..``planned_date_to``,
+        or its wishlist's ``date_from``..``date_to`` when the item has no
+        date; it matches when that window overlaps the range. Items with
+        no date anywhere never match. Visibility mirrors
+        ``WishlistService.list_items``: the wishlist owner sees every
+        item, anyone else needs both the wishlist and the item's
+        effective visibility to be ``Visibility.FAMILY``.
+
+        :param requester_id: user asking for the list.
+        :param owner_ids: wishlist owners in scope.
+        :param date_from: earliest date of the range, inclusive.
+        :param date_to: latest date of the range, inclusive.
+        :return: matching items, earliest window first.
+        """
+        window_start = func.coalesce(
+            WishlistItem.planned_date, Wishlist.date_from, Wishlist.date_to
+        )
+        window_end = case(
+            (
+                col(WishlistItem.planned_date).is_not(None),
+                func.coalesce(WishlistItem.planned_date_to, WishlistItem.planned_date),
+            ),
+            else_=func.coalesce(Wishlist.date_to, Wishlist.date_from),
+        )
+        effective = func.coalesce(WishlistItem.visibility, Wishlist.visibility)
+        query = (
+            select(WishlistItem)
+            .join(Wishlist, col(Wishlist.id) == col(WishlistItem.wishlist_id))
+            .where(col(Wishlist.user_id).in_(owner_ids))
+            .where(
+                or_(
+                    Wishlist.user_id == requester_id,
+                    and_(
+                        Wishlist.visibility == Visibility.FAMILY,
+                        effective == Visibility.FAMILY,
+                    ),
+                )
+            )
+            .where(window_start <= date_to)
+            .where(window_end >= date_from)
+            .order_by(window_start, col(WishlistItem.name))
+        )
+        result = await self.session.exec(query)
+        return list(result.all())

@@ -162,21 +162,25 @@ async def test_list_defaults_to_family_scope(client: AsyncClient) -> None:
     assert {a["id"] for a in me.json()} == {member_account}
 
 
-async def test_family_member_reads_balance_but_cannot_write(
+async def test_family_member_reads_and_writes_account(
     client: AsyncClient,
 ) -> None:
-    """Balance is readable by the family; every write stays owner-only."""
+    """A family member can read, rebalance, rename and archive the account."""
     owner_account, _ = await _two_member_family(client, "fam2")
 
     read = await client.get(f"/api/v1/accounts/{owner_account}/balance")
     set_balance = await client.post(
         f"/api/v1/accounts/{owner_account}/balance", json={"target_balance": "1.00"}
     )
+    rename = await client.patch(
+        f"/api/v1/accounts/{owner_account}", json={"name": "Shared"}
+    )
     archive = await client.post(f"/api/v1/accounts/{owner_account}/archive")
 
     assert read.status_code == status.HTTP_200_OK
-    assert set_balance.status_code == status.HTTP_404_NOT_FOUND
-    assert archive.status_code == status.HTTP_404_NOT_FOUND
+    assert set_balance.status_code == status.HTTP_201_CREATED
+    assert rename.json()["name"] == "Shared"
+    assert archive.json()["is_active"] is False
 
 
 async def test_stranger_sees_no_family_accounts(client: AsyncClient) -> None:
@@ -190,3 +194,33 @@ async def test_stranger_sees_no_family_accounts(client: AsyncClient) -> None:
 
     assert {a["id"] for a in listed.json()} == {stranger_account}
     assert read.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_total_balance_sums_family_or_own_accounts(
+    client: AsyncClient,
+) -> None:
+    """GET /balance sums every visible account; scope=me narrows to own."""
+    owner_account, member_account = await _two_member_family(client, "fam4")
+    await client.post(
+        f"/api/v1/accounts/{owner_account}/balance", json={"target_balance": "100.00"}
+    )
+    await client.post(
+        f"/api/v1/accounts/{member_account}/balance", json={"target_balance": "30.50"}
+    )
+
+    family = await client.get("/api/v1/accounts/balance")
+    me = await client.get("/api/v1/accounts/balance", params={"scope": "me"})
+
+    assert family.status_code == status.HTTP_200_OK
+    assert family.json()["current_balance"] == "130.50"
+    assert me.json()["current_balance"] == "30.50"
+
+
+async def test_total_balance_without_accounts_is_zero(client: AsyncClient) -> None:
+    """A user with no accounts gets a zero total, not an error."""
+    await _register_and_login(client, "fam5@example.com")
+
+    response = await client.get("/api/v1/accounts/balance")
+
+    assert response.status_code == status.HTTP_200_OK
+    assert float(response.json()["current_balance"]) == 0

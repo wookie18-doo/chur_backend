@@ -37,7 +37,11 @@ class IncomeService:
 
     async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
         account = await self.account_queries.get(account_id)
-        if account is None or account.user_id != actor.id:
+        if account is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        # Accounts have no visibility column: every one is family-shared.
+        if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
 
     async def create(
@@ -57,7 +61,8 @@ class IncomeService:
         Log a new income for ``actor``.
 
         :param actor: the income's owner.
-        :param account_id: account it was paid into -- must belong to ``actor``.
+        :param account_id: account it was paid into -- must be ``actor``'s or a
+            family member's.
         :param category_id: category to file it under.
         :param amount: amount received.
         :param received_at: date it happened.
@@ -68,7 +73,8 @@ class IncomeService:
             create-a-new-income path).
         :param recurring_occurrence_id: the recurring occurrence this record
             confirms, if any (set by ``RecurringTransactionService``).
-        :raises InvalidAccountError: if ``account_id`` isn't ``actor``'s.
+        :raises InvalidAccountError: if ``account_id`` is outside
+            ``actor``'s family.
         :return: the created income.
         """
         await self._check_account(actor, account_id)
@@ -86,7 +92,10 @@ class IncomeService:
 
     async def _get_owned(self, actor: User, income_id: uuid.UUID) -> Income:
         income = await self.incomes.get(income_id)
-        if income is None or income.user_id != actor.id:
+        if income is None:
+            raise IncomeNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(income.user_id, income.visibility):
             raise IncomeNotFoundError
         return income
 
@@ -112,14 +121,14 @@ class IncomeService:
         self, actor: User, income_id: uuid.UUID, **fields: object
     ) -> Income:
         """
-        Update fields on an income owned by ``actor``.
+        Update fields on an income ``actor`` may edit.
 
         :param actor: user requesting the update.
         :param income_id: income to update.
         :param fields: field values to set.
-        :raises IncomeNotFoundError: if it isn't owned by ``actor``.
+        :raises IncomeNotFoundError: if ``actor`` may not edit it.
         :raises InvalidAccountError: if ``account_id`` is being changed
-            to one that isn't ``actor``'s.
+            to one outside ``actor``'s family.
         :return: the updated income.
         """
         await self._get_owned(actor, income_id)
@@ -129,11 +138,11 @@ class IncomeService:
 
     async def delete(self, actor: User, income_id: uuid.UUID) -> None:
         """
-        Delete an income owned by ``actor``.
+        Delete an income ``actor`` may edit.
 
         :param actor: user requesting the deletion.
         :param income_id: income to delete.
-        :raises IncomeNotFoundError: if it isn't owned by ``actor``.
+        :raises IncomeNotFoundError: if ``actor`` may not edit it.
         """
         await self._get_owned(actor, income_id)
         await self.incomes.delete(income_id)

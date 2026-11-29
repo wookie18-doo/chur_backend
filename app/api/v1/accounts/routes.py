@@ -112,7 +112,7 @@ async def update_account(
     account_service: AccountService = Depends(get_account_service),
 ) -> Account:
     """
-    Update fields on an account owned by the current user.
+    Update fields on an account of the current user or their family.
 
     :param account_id: account to update.
     :param payload: fields to change; omitted fields are left as-is.
@@ -147,7 +147,7 @@ async def archive_account(
     :param account_id: account to archive.
     :param user: the authenticated user.
     :param account_service: account service.
-    :raises HTTPException: 404, if the account isn't the user's.
+    :raises HTTPException: 404, if the account is outside the family.
     :return: the archived account.
     """
     try:
@@ -170,7 +170,7 @@ async def restore_account(
     :param account_id: account to restore.
     :param user: the authenticated user.
     :param account_service: account service.
-    :raises HTTPException: 404, if the account isn't the user's.
+    :raises HTTPException: 404, if the account is outside the family.
     :return: the restored account.
     """
     try:
@@ -193,7 +193,7 @@ async def delete_account(
     :param account_id: account to delete.
     :param user: the authenticated user.
     :param account_service: account service.
-    :raises HTTPException: 404, if the account isn't the user's; 409, if
+    :raises HTTPException: 404, if the account is outside the family; 409, if
         it has entries -- archive it instead.
     """
     try:
@@ -253,7 +253,7 @@ async def set_balance(
     :param payload: the balance the account should have.
     :param user: the authenticated user.
     :param account_service: account service.
-    :raises HTTPException: 404, if the account isn't the user's.
+    :raises HTTPException: 404, if the account is outside the family.
     :return: the created adjustment.
     """
     try:
@@ -268,3 +268,27 @@ async def set_balance(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Account not found."
         ) from exc
+
+
+@router.get("/balance", response_model=BalanceRead)
+async def read_total_balance(
+    scope: str = Query("family", pattern="^(me|family)$"),
+    include_inactive: bool = Query(False),
+    user: RequestUser = Depends(require_auth),
+    account_service: AccountService = Depends(get_account_service),
+) -> BalanceRead:
+    """
+    Return the summed balance of every account the current user may see.
+
+    Amounts are added as-is, without currency conversion.
+
+    :param scope: ``"me"`` or ``"family"`` (the default).
+    :param include_inactive: whether to include archived accounts.
+    :param user: the authenticated user.
+    :param account_service: account service.
+    :return: the summed balance.
+    """
+    balance = await account_service.total_balance(
+        cast(User, user.unwrap()), scope=scope, include_inactive=include_inactive
+    )
+    return BalanceRead(current_balance=balance)

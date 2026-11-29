@@ -87,10 +87,10 @@ async def test_create_spent_against_foreign_account_rejected(
     assert response.status_code == status.HTTP_400_BAD_REQUEST
 
 
-async def test_family_member_can_read_but_not_edit_shared_spent(
+async def test_family_member_can_read_and_edit_shared_spent(
     client: AsyncClient, fastapi_app: FastAPI
 ) -> None:
-    """A FAMILY-visibility spent is readable, never writable, by a member."""
+    """A FAMILY-visibility spent is readable and writable by a member."""
     await _register_and_login(client, "sp3owner@example.com")
     account_id = await _create_account(client)
     category_id = await _groceries_category_id(client)
@@ -123,7 +123,8 @@ async def test_family_member_can_read_but_not_edit_shared_spent(
         write_response = await member.patch(
             f"/api/v1/spents/{spent_id}", json={"amount": "1.00"}
         )
-        assert write_response.status_code == status.HTTP_404_NOT_FOUND
+        assert write_response.status_code == status.HTTP_200_OK
+        assert write_response.json()["amount"] == "1.00"
 
 
 async def test_list_filters_by_account_and_category(client: AsyncClient) -> None:
@@ -271,3 +272,64 @@ async def test_deleting_account_with_spents_is_blocked(client: AsyncClient) -> N
     response = await client.delete(f"/api/v1/accounts/{account_id}")
 
     assert response.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_family_member_logs_spent_in_owners_account(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A member may file a spent against another member's account."""
+    await _register_and_login(client, "sp9owner@example.com")
+    account_id = await _create_account(client)
+    category_id = await _groceries_category_id(client)
+    await client.post("/api/v1/families", json={"name": "The Smiths"})
+
+    async with _second_client(fastapi_app) as member:
+        await _register_and_login(member, "sp9member@example.com")
+        member_user_id = (await member.get("/api/v1/users/me")).json()["id"]
+        await client.post("/api/v1/families/members", json={"user_id": member_user_id})
+
+        response = await member.post(
+            "/api/v1/spents",
+            json={
+                "account_id": account_id,
+                "category_id": category_id,
+                "amount": "12.00",
+                "spent_at": "2026-11-20",
+            },
+        )
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.json()["user_id"] == member_user_id
+    assert response.json()["account_id"] == account_id
+
+
+async def test_family_member_cannot_edit_private_spent(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A PRIVATE spent stays invisible, hence unwritable, to the family."""
+    await _register_and_login(client, "sp10owner@example.com")
+    account_id = await _create_account(client)
+    category_id = await _groceries_category_id(client)
+    await client.post("/api/v1/families", json={"name": "The Smiths"})
+    created = await client.post(
+        "/api/v1/spents",
+        json={
+            "account_id": account_id,
+            "category_id": category_id,
+            "amount": "20.00",
+            "spent_at": "2026-11-20",
+        },
+    )
+
+    async with _second_client(fastapi_app) as member:
+        await _register_and_login(member, "sp10member@example.com")
+        member_user_id = (await member.get("/api/v1/users/me")).json()["id"]
+        await client.post("/api/v1/families/members", json={"user_id": member_user_id})
+
+        patch = await member.patch(
+            f"/api/v1/spents/{created.json()['id']}", json={"amount": "1.00"}
+        )
+        delete = await member.delete(f"/api/v1/spents/{created.json()['id']}")
+
+    assert patch.status_code == status.HTTP_404_NOT_FOUND
+    assert delete.status_code == status.HTTP_404_NOT_FOUND

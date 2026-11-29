@@ -4,10 +4,11 @@ Shared "who can see this" rule for every owned, visibility-tagged record.
 Applies to any model with a ``user_id`` (owner) and a ``visibility``
 column (``Spent``, ``Income``, ``Wishlist``, ``WishlistItem``,
 ``PlannedIncome``, ``RecurringTransaction``, ...): the owner can always
-read/write their own record; any other user can only *read* it, and only
-when its ``visibility`` is ``Visibility.FAMILY`` and the reader shares a
-family with the owner. Everyone else gets treated as if the record
-doesn't exist.
+read/write their own record; any other user can read it when its
+``visibility`` is ``Visibility.FAMILY`` and the reader shares a family
+with the owner. Spents, incomes, accounts and wishlists additionally
+give such family members full write access (:meth:`can_edit`). Everyone
+else gets treated as if the record doesn't exist.
 """
 
 import uuid
@@ -76,3 +77,16 @@ class VisibilityService:
             return {self.requester_id}
         family_members = await self.queries.list_members(members.family_id)
         return {member.user_id for member in family_members}
+
+    async def can_edit(self, owner_id: uuid.UUID, visibility: Visibility) -> bool:
+        """
+        Check whether the requester may write a record with this owner/visibility.
+
+        Family-shared records are co-owned by the whole family: whoever
+        may read one may also change or delete it.
+
+        :param owner_id: the record's owner.
+        :param visibility: the record's visibility.
+        :return: whether the requester may write it.
+        """
+        return await self.can_view(owner_id, visibility)

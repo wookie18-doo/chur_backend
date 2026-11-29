@@ -344,3 +344,170 @@ async def test_repeating_item_closes_after_repeat_until(client: AsyncClient) -> 
 
     assert response.json()["status"] == "realised"
     assert response.json()["planned_date"] == "2026-03-01"
+
+
+async def _family_with_member(
+    client: AsyncClient, member: AsyncClient, prefix: str
+) -> None:
+    await _register_and_login(client, f"{prefix}owner@example.com")
+    await client.post("/api/v1/families", json={"name": "The Smiths"})
+    await _register_and_login(member, f"{prefix}member@example.com")
+    member_user_id = (await member.get("/api/v1/users/me")).json()["id"]
+    await client.post("/api/v1/families/members", json={"user_id": member_user_id})
+
+
+async def _create_spent(
+    client: AsyncClient, account_id: str, category_id: int, amount: str
+) -> str:
+    response = await client.post(
+        "/api/v1/spents",
+        json={
+            "account_id": account_id,
+            "category_id": category_id,
+            "amount": amount,
+            "spent_at": "2026-11-10",
+        },
+    )
+    spent_id: str = response.json()["id"]
+    return spent_id
+
+
+async def test_item_description_and_link(client: AsyncClient) -> None:
+    """An item stores an optional description and link, both editable."""
+    await _register_and_login(client, "wl20@example.com")
+    category_id = await _housing_category_id(client)
+    wishlist = (await client.post("/api/v1/wishlists", json={"name": "Home"})).json()
+
+    created = await client.post(
+        f"/api/v1/wishlists/{wishlist['id']}/items",
+        json={
+            "category_id": category_id,
+            "name": "Lamp",
+            "amount": "40.00",
+            "description": "Warm light, brass",
+            "link": "https://example.com/lamp",
+        },
+    )
+    plain = await client.post(
+        f"/api/v1/wishlists/{wishlist['id']}/items",
+        json={"category_id": category_id, "name": "Rug", "amount": "50.00"},
+    )
+    updated = await client.patch(
+        f"/api/v1/wishlists/items/{created.json()['id']}",
+        json={"link": "https://example.com/lamp-2"},
+    )
+
+    assert created.status_code == status.HTTP_201_CREATED
+    assert created.json()["description"] == "Warm light, brass"
+    assert plain.json()["description"] is None
+    assert plain.json()["link"] is None
+    assert updated.json()["link"] == "https://example.com/lamp-2"
+    assert updated.json()["description"] == "Warm light, brass"
+
+
+async def test_family_member_edits_shared_wishlist(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A member can change a FAMILY wishlist and add/edit/delete its items."""
+    async with _second_client(fastapi_app) as member:
+        await _family_with_member(client, member, "wl21")
+        category_id = await _housing_category_id(client)
+        shared = (
+            await client.post(
+                "/api/v1/wishlists", json={"name": "Shared", "visibility": "family"}
+            )
+        ).json()
+        private = (await client.post("/api/v1/wishlists", json={"name": "Mine"})).json()
+
+        added = await member.post(
+            f"/api/v1/wishlists/{shared['id']}/items",
+            json={"category_id": category_id, "name": "Sofa", "amount": "500.00"},
+        )
+        item_id = added.json()["id"]
+        edited = await member.patch(
+            f"/api/v1/wishlists/items/{item_id}", json={"amount": "450.00"}
+        )
+        renamed = await member.patch(
+            f"/api/v1/wishlists/{shared['id']}", json={"name": "Family"}
+        )
+        deleted = await member.delete(f"/api/v1/wishlists/items/{item_id}")
+        private_add = await member.post(
+            f"/api/v1/wishlists/{private['id']}/items",
+            json={"category_id": category_id, "name": "X", "amount": "1.00"},
+        )
+
+    assert added.status_code == status.HTTP_201_CREATED
+    assert edited.json()["amount"] == "450.00"
+    assert renamed.json()["name"] == "Family"
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+    assert private_add.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_attach_multiple_spents_to_one_item(client: AsyncClient) -> None:
+    """Several spents can be attached to, listed on, and detached from an item."""
+    await _register_and_login(client, "wl22@example.com")
+    account_id = await _create_account(client)
+    category_id = await _housing_category_id(client)
+    wishlist = (await client.post("/api/v1/wishlists", json={"name": "Home"})).json()
+    item = (
+        await client.post(
+            f"/api/v1/wishlists/{wishlist['id']}/items",
+            json={"category_id": category_id, "name": "Bills", "amount": "300.00"},
+        )
+    ).json()
+    spent_ids = [
+        await _create_spent(client, account_id, category_id, amount)
+        for amount in ("80.00", "60.00", "40.00", "20.00")
+    ]
+
+    attached = await client.post(
+        f"/api/v1/wishlists/items/{item['id']}/spents", json={"spent_ids": spent_ids}
+    )
+    detached = await client.delete(
+        f"/api/v1/wishlists/items/{item['id']}/spents/{spent_ids[0]}"
+    )
+    detached_again = await client.delete(
+        f"/api/v1/wishlists/items/{item['id']}/spents/{spent_ids[0]}"
+    )
+    listed = await client.get(f"/api/v1/wishlists/items/{item['id']}/spents")
+    spent = await client.get(f"/api/v1/spents/{spent_ids[1]}")
+
+    assert attached.status_code == status.HTTP_200_OK
+    assert {s["id"] for s in attached.json()} == set(spent_ids)
+    assert detached.status_code == status.HTTP_204_NO_CONTENT
+    assert detached_again.status_code == status.HTTP_404_NOT_FOUND
+    assert {s["id"] for s in listed.json()} == set(spent_ids[1:])
+    assert spent.json()["wishlist_item_id"] == item["id"]
+
+
+async def test_attach_foreign_spent_rejected(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """Attaching a spent the user can't edit fails and attaches nothing."""
+    await _register_and_login(client, "wl23@example.com")
+    account_id = await _create_account(client)
+    category_id = await _housing_category_id(client)
+    wishlist = (await client.post("/api/v1/wishlists", json={"name": "Home"})).json()
+    item = (
+        await client.post(
+            f"/api/v1/wishlists/{wishlist['id']}/items",
+            json={"category_id": category_id, "name": "Bills", "amount": "300.00"},
+        )
+    ).json()
+    own_spent = await _create_spent(client, account_id, category_id, "10.00")
+
+    async with _second_client(fastapi_app) as stranger:
+        await _register_and_login(stranger, "wl23stranger@example.com")
+        stranger_account = await _create_account(stranger)
+        foreign_spent = await _create_spent(
+            stranger, stranger_account, category_id, "99.00"
+        )
+
+    response = await client.post(
+        f"/api/v1/wishlists/items/{item['id']}/spents",
+        json={"spent_ids": [own_spent, foreign_spent]},
+    )
+    listed = await client.get(f"/api/v1/wishlists/items/{item['id']}/spents")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert listed.json() == []

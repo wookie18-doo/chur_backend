@@ -40,7 +40,11 @@ class SpentService:
 
     async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
         account = await self.account_queries.get(account_id)
-        if account is None or account.user_id != actor.id:
+        if account is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        # Accounts have no visibility column: every one is family-shared.
+        if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
 
     async def create(
@@ -60,7 +64,8 @@ class SpentService:
         Log a new spent for ``actor``.
 
         :param actor: the spent's owner.
-        :param account_id: account it was paid from -- must belong to ``actor``.
+        :param account_id: account it was paid from -- must be ``actor``'s or a
+            family member's.
         :param category_id: category to file it under.
         :param amount: amount spent.
         :param spent_at: date it happened.
@@ -71,7 +76,8 @@ class SpentService:
             create-a-new-spent path -- not part of manual entry).
         :param recurring_occurrence_id: the recurring occurrence this record
             confirms, if any (set by ``RecurringTransactionService``).
-        :raises InvalidAccountError: if ``account_id`` isn't ``actor``'s.
+        :raises InvalidAccountError: if ``account_id`` is outside
+            ``actor``'s family.
         :return: the created spent.
         """
         await self._check_account(actor, account_id)
@@ -89,7 +95,10 @@ class SpentService:
 
     async def _get_owned(self, actor: User, spent_id: uuid.UUID) -> Spent:
         spent = await self.spents.get(spent_id)
-        if spent is None or spent.user_id != actor.id:
+        if spent is None:
+            raise SpentNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(spent.user_id, spent.visibility):
             raise SpentNotFoundError
         return spent
 
@@ -113,14 +122,14 @@ class SpentService:
 
     async def update(self, actor: User, spent_id: uuid.UUID, **fields: object) -> Spent:
         """
-        Update fields on a spent owned by ``actor``.
+        Update fields on a spent ``actor`` may edit.
 
         :param actor: user requesting the update.
         :param spent_id: spent to update.
         :param fields: field values to set.
-        :raises SpentNotFoundError: if it isn't owned by ``actor``.
+        :raises SpentNotFoundError: if ``actor`` may not edit it.
         :raises InvalidAccountError: if ``account_id`` is being changed
-            to one that isn't ``actor``'s.
+            to one outside ``actor``'s family.
         :return: the updated spent.
         """
         await self._get_owned(actor, spent_id)
@@ -130,11 +139,11 @@ class SpentService:
 
     async def delete(self, actor: User, spent_id: uuid.UUID) -> None:
         """
-        Delete a spent owned by ``actor``.
+        Delete a spent ``actor`` may edit.
 
         :param actor: user requesting the deletion.
         :param spent_id: spent to delete.
-        :raises SpentNotFoundError: if it isn't owned by ``actor``.
+        :raises SpentNotFoundError: if ``actor`` may not edit it.
         """
         await self._get_owned(actor, spent_id)
         await self.spents.delete(spent_id)
@@ -198,7 +207,7 @@ class SpentService:
         quantity: str | None = None,
     ) -> SpentItem:
         """
-        Attach a line item to a spent owned by ``actor``.
+        Attach a line item to a spent ``actor`` may edit.
 
         :param actor: user requesting the change.
         :param spent_id: parent spent.
@@ -207,7 +216,7 @@ class SpentService:
         :param category_id: override category, if different from the
             parent spent's own.
         :param quantity: freeform display text (e.g. "x2", "1.2 kg").
-        :raises SpentNotFoundError: if the spent isn't owned by ``actor``.
+        :raises SpentNotFoundError: if ``actor`` may not edit the spent.
         :return: the created line item.
         """
         await self._get_owned(actor, spent_id)
@@ -230,13 +239,13 @@ class SpentService:
         self, actor: User, item_id: uuid.UUID, **fields: object
     ) -> SpentItem:
         """
-        Update a line item belonging to a spent owned by ``actor``.
+        Update a line item belonging to a spent ``actor`` may edit.
 
         :param actor: user requesting the update.
         :param item_id: line item to update.
         :param fields: field values to set.
         :raises SpentNotFoundError: if it doesn't exist or its parent
-            spent isn't owned by ``actor``.
+            spent isn't editable by ``actor``.
         :return: the updated line item.
         """
         await self._get_owned_item(actor, item_id)
@@ -244,12 +253,12 @@ class SpentService:
 
     async def delete_item(self, actor: User, item_id: uuid.UUID) -> None:
         """
-        Delete a line item belonging to a spent owned by ``actor``.
+        Delete a line item belonging to a spent ``actor`` may edit.
 
         :param actor: user requesting the deletion.
         :param item_id: line item to delete.
         :raises SpentNotFoundError: if it doesn't exist or its parent
-            spent isn't owned by ``actor``.
+            spent isn't editable by ``actor``.
         """
         await self._get_owned_item(actor, item_id)
         await self.items.delete(item_id)
@@ -284,3 +293,33 @@ class SpentService:
         :return: the total, or ``None`` if it has no line items yet.
         """
         return await self.items.sum_by_spent(spent_id)
+
+    async def get_editable(self, actor: User, spent_id: uuid.UUID) -> Spent:
+        """
+        Fetch a spent ``actor`` is allowed to change.
+
+        :param actor: user requesting the spent.
+        :param spent_id: spent to fetch.
+        :raises SpentNotFoundError: if it doesn't exist or ``actor`` may
+            not edit it.
+        :return: the spent.
+        """
+        return await self._get_owned(actor, spent_id)
+
+    async def list_for_wishlist_item(
+        self, actor: User, wishlist_item_id: uuid.UUID
+    ) -> list[Spent]:
+        """
+        List the spents attached to a wishlist item that ``actor`` may see.
+
+        :param actor: user requesting the list.
+        :param wishlist_item_id: wishlist item the spents are attached to.
+        :return: matching spents, most recent first.
+        """
+        visibility_service = VisibilityService(actor.id, self.session)
+        spents = await self.spents.list_by_wishlist_item(wishlist_item_id)
+        return [
+            spent
+            for spent in spents
+            if await visibility_service.can_view(spent.user_id, spent.visibility)
+        ]
