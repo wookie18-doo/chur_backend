@@ -1,8 +1,10 @@
 """Router in front of the concrete exchange-rate DAO."""
 
+import uuid
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 
 from app.dal.sql.exchange_rate_dao import ExchangeRateDAO
@@ -28,6 +30,8 @@ class ExchangeRateQuery(ExchangeRateDAO):
             .where(ExchangeRate.base_currency == base_currency)
             .order_by(col(ExchangeRate.as_of).desc())
             .limit(1)
+            # Bulk upserts bypass the identity map; refresh stale rows.
+            .execution_options(populate_existing=True)
         )
         result = await self.session.exec(query)
         return result.first()
@@ -63,3 +67,33 @@ class ExchangeRateQuery(ExchangeRateDAO):
         existing.rate = rate
         await self.session.flush()
         return existing
+
+    async def upsert_many_for_day(
+        self, base_currency: str, rates: dict[str, Decimal], as_of: date
+    ) -> None:
+        """
+        Store many of a day's rates at once, overwriting existing ones.
+
+        :param base_currency: base the rates are quoted against.
+        :param rates: amount of each currency per 1 unit of the base.
+        :param as_of: the rates' own date.
+        """
+        if not rates:
+            return
+        query = insert(ExchangeRate).values(
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "currency_code": code,
+                    "base_currency": base_currency,
+                    "rate": rate,
+                    "as_of": as_of,
+                }
+                for code, rate in rates.items()
+            ]
+        )
+        query = query.on_conflict_do_update(
+            constraint="uq_exchange_rate_day",
+            set_={"rate": query.excluded.rate},
+        )
+        await self.session.exec(query)

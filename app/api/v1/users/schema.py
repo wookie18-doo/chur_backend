@@ -1,6 +1,6 @@
 import uuid
 
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class UserRead(BaseModel):
@@ -83,3 +83,17 @@ class UserUpdate(BaseModel):
     username: str | None = None
     first_name: str | None = None
     last_name: str | None = None
+
+
+class UserSettingsRead(BaseModel):
+    """Represents a user's settings returned from the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    currency: str
+
+
+class UserSettingsUpdate(BaseModel):
+    """Represents a settings update; omitted fields stay unchanged."""
+
+    currency: str | None = Field(default=None, min_length=3, max_length=3)

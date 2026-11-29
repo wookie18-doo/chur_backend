@@ -73,3 +73,45 @@ async def test_update_current_user_conflict(client: AsyncClient) -> None:
     response = await client.patch("/api/v1/users/me", json={"username": "taken"})
 
     assert response.status_code == status.HTTP_409_CONFLICT
+
+
+async def test_settings_default_to_eur(client: AsyncClient) -> None:
+    """A user who never saved settings gets the defaults."""
+    await _register_and_login(client, "settings1@example.com")
+
+    response = await client.get("/api/v1/users/me/settings")
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {"currency": "EUR"}
+
+
+async def test_update_settings_currency(client: AsyncClient) -> None:
+    """Patching settings stores the currency and returns it on read."""
+    await _register_and_login(client, "settings2@example.com")
+
+    patched = await client.patch("/api/v1/users/me/settings", json={"currency": "USD"})
+    again = await client.patch("/api/v1/users/me/settings", json={"currency": "GBP"})
+    read = await client.get("/api/v1/users/me/settings")
+
+    assert patched.json() == {"currency": "USD"}
+    assert again.json() == {"currency": "GBP"}
+    assert read.json() == {"currency": "GBP"}
+
+
+async def test_update_settings_rejects_unknown_currency(client: AsyncClient) -> None:
+    """Only active currencies may be chosen."""
+    await _register_and_login(client, "settings3@example.com")
+
+    response = await client.patch("/api/v1/users/me/settings", json={"currency": "XXX"})
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+async def test_delete_user_with_settings(client: AsyncClient) -> None:
+    """Saved settings don't block deleting the user."""
+    await _register_and_login(client, "settings4@example.com")
+    await client.patch("/api/v1/users/me/settings", json={"currency": "USD"})
+
+    response = await client.delete("/api/v1/users/me")
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT

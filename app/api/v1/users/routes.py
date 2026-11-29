@@ -13,16 +13,19 @@ from app.api.v1.users.schema import (
     TokenResponse,
     UserCreate,
     UserRead,
+    UserSettingsRead,
+    UserSettingsUpdate,
     UserUpdate,
     VerifyEmailRequest,
     VerifyOtpRequest,
 )
 from app.config.settings import settings
-from app.db.sql.models.users import User
+from app.db.sql.models.users import User, UserSettings
 from app.services.auth_service import InvalidTokenError
 from app.services.user_service import (
     InvalidCredentialsError,
     InvalidOtpError,
+    UnsupportedSettingsCurrencyError,
     UserConflictError,
     UserService,
 )
@@ -285,3 +288,45 @@ async def delete_current_user(
     """
     await user_service.delete_account(cast(User, user.unwrap()))
     response.delete_cookie(settings.users_cookie_name)
+
+
+@router.get("/users/me/settings", response_model=UserSettingsRead, tags=["users"])
+async def read_current_user_settings(
+    user: RequestUser = Depends(require_auth),
+    user_service: UserService = Depends(get_user_service),
+) -> UserSettings:
+    """
+    Return the authenticated user's settings.
+
+    :param user: the authenticated user proxy.
+    :param user_service: user service.
+    :return: the user's settings.
+    """
+    return await user_service.get_settings(cast(User, user.unwrap()))
+
+
+@router.patch("/users/me/settings", response_model=UserSettingsRead, tags=["users"])
+async def update_current_user_settings(
+    payload: UserSettingsUpdate,
+    user: RequestUser = Depends(require_auth),
+    user_service: UserService = Depends(get_user_service),
+) -> UserSettings:
+    """
+    Update the authenticated user's settings.
+
+    :param payload: fields to change; omitted ones stay as they are.
+    :param user: the authenticated user proxy.
+    :param user_service: user service.
+    :raises HTTPException: 400, if the currency isn't supported.
+    :return: the updated settings.
+    """
+    try:
+        return await user_service.update_settings(
+            cast(User, user.unwrap()),
+            **payload.model_dump(exclude_unset=True, exclude_none=True),
+        )
+    except UnsupportedSettingsCurrencyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="currency must be one of the supported currencies.",
+        ) from exc

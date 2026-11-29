@@ -12,9 +12,11 @@ from app.dal.currency_query import CurrencyQuery
 from app.dal.income_query import IncomeQuery
 from app.dal.spent_query import SpentQuery
 from app.dal.transfer_query import TransferQuery
+from app.dal.user_settings_query import UserSettingsQuery
 from app.db.sql.models.account import Account, BalanceAdjustment
 from app.db.sql.models.enums import AccountKind, Visibility
 from app.db.sql.models.users import User
+from app.services.exchange_rate_service import ExchangeRateService
 from app.services.statement_source_service import (
     MARKET_BILL_CODE,
     StatementSourceService,
@@ -75,6 +77,8 @@ class AccountService:
         self.transfers = TransferQuery(session)
         self.adjustments = BalanceAdjustmentQuery(session)
         self.source_service = StatementSourceService(session)
+        self.user_settings = UserSettingsQuery(session)
+        self.exchange_rates = ExchangeRateService(session)
         self.session = session
 
     async def _resolve_source(self, code: str | None) -> int | None:
@@ -388,3 +392,33 @@ class AccountService:
         for account in accounts:
             total += await self._balance_of(account)
         return total
+
+    async def get_visible(self, user: User, account_id: uuid.UUID) -> Account:
+        """
+        Fetch an account of ``user`` or of their family.
+
+        :param user: user requesting the account.
+        :param account_id: account to fetch.
+        :raises AccountNotOwnedError: if ``user`` may not see the account.
+        :return: the account.
+        """
+        return await self._get_visible(user, account_id)
+
+    async def converted_balances(
+        self, user: User, accounts: list[Account]
+    ) -> tuple[str, dict[uuid.UUID, Decimal | None]]:
+        """
+        Convert each account's current balance into ``user``'s currency.
+
+        :param user: user whose settings name the target currency.
+        :param accounts: accounts to convert, already visible to ``user``.
+        :return: the user's currency and each account id's converted
+            balance, ``None`` where no exchange rate is available.
+        """
+        currency = (await self.user_settings.get_or_default(user.id)).currency
+        converted: dict[uuid.UUID, Decimal | None] = {}
+        for account in accounts:
+            converted[account.id] = await self.exchange_rates.convert(
+                await self._balance_of(account), account.currency, currency
+            )
+        return currency, converted

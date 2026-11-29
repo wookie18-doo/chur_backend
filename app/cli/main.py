@@ -8,6 +8,7 @@ isn't packaged, so this isn't an installed console script.
 
 import click
 
+from app.cli.exchange_rates import refresh_exchange_rates
 from app.cli.users import create_user, refresh_password
 
 
@@ -18,6 +19,7 @@ def cli() -> None:
 
 cli.add_command(create_user)
 cli.add_command(refresh_password)
+cli.add_command(refresh_exchange_rates)
 
 
 if __name__ == "__main__":

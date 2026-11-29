@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,6 +8,7 @@ from app.api.base.base import RequestUser
 from app.api.dependencies.accounts import get_account_service
 from app.api.dependencies.auth import require_auth
 from app.api.v1.accounts.schema import (
+    AccountConvertedRead,
     AccountCreate,
     AccountRead,
     AccountUpdate,
@@ -48,14 +50,14 @@ def _bad_request(exc: Exception) -> HTTPException:
     )
 
 
-@router.get("", response_model=list[AccountRead])
+@router.get("", response_model=list[AccountConvertedRead])
 async def list_accounts(
     scope: str = Query("family", pattern="^(me|family)$"),
     include_inactive: bool = Query(False),
     parent_account_id: uuid.UUID | None = Query(None),
     user: RequestUser = Depends(require_auth),
     account_service: AccountService = Depends(get_account_service),
-) -> list[Account]:
+) -> list[AccountConvertedRead]:
     """
     List the accounts the current user may see.
 
@@ -64,14 +66,19 @@ async def list_accounts(
     :param parent_account_id: restrict to one account's jars/cards.
     :param user: the authenticated user.
     :param account_service: account service.
-    :return: matching accounts.
+    :return: matching accounts with balances in the user's currency.
     """
-    return await account_service.list_for_user(
-        cast(User, user.unwrap()),
+    request_user = cast(User, user.unwrap())
+    accounts = await account_service.list_for_user(
+        request_user,
         scope=scope,
         include_inactive=include_inactive,
         parent_account_id=parent_account_id,
     )
+    currency, converted = await account_service.converted_balances(
+        request_user, accounts
+    )
+    return [_with_conversion(a, currency, converted[a.id]) for a in accounts]
 
 
 @router.post("", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
@@ -292,3 +299,43 @@ async def read_total_balance(
         cast(User, user.unwrap()), scope=scope, include_inactive=include_inactive
     )
     return BalanceRead(current_balance=balance)
+
+
+@router.get("/{account_id}", response_model=AccountConvertedRead)
+async def read_account(
+    account_id: uuid.UUID,
+    user: RequestUser = Depends(require_auth),
+    account_service: AccountService = Depends(get_account_service),
+) -> AccountConvertedRead:
+    """
+    Return one account of the current user or their family.
+
+    :param account_id: account to fetch.
+    :param user: the authenticated user.
+    :param account_service: account service.
+    :raises HTTPException: 404, if the user may not see the account.
+    :return: the account with its balance in the user's currency.
+    """
+    request_user = cast(User, user.unwrap())
+    try:
+        account = await account_service.get_visible(request_user, account_id)
+    except AccountNotOwnedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Account not found."
+        ) from exc
+    currency, converted = await account_service.converted_balances(
+        request_user, [account]
+    )
+    return _with_conversion(account, currency, converted[account.id])
+
+
+def _with_conversion(
+    account: Account, currency: str, converted_balance: Decimal | None
+) -> AccountConvertedRead:
+    return AccountConvertedRead.model_validate(
+        {
+            **AccountRead.model_validate(account).model_dump(),
+            "user_currency": currency,
+            "converted_balance": converted_balance,
+        }
+    )

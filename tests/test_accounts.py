@@ -1,5 +1,14 @@
+from datetime import date
+from decimal import Decimal
+
+import httpx
+import pytest
 from httpx import AsyncClient
+from sqlmodel.ext.asyncio.session import AsyncSession
 from starlette import status
+
+from app.config.settings import settings
+from app.dal.exchange_rate_query import ExchangeRateQuery
 
 
 async def _register_and_login(client: AsyncClient, email: str) -> None:
@@ -224,3 +233,93 @@ async def test_total_balance_without_accounts_is_zero(client: AsyncClient) -> No
 
     assert response.status_code == status.HTTP_200_OK
     assert float(response.json()["current_balance"]) == 0
+
+
+async def test_list_and_read_account_include_converted_balance(
+    client: AsyncClient,
+) -> None:
+    """Same-currency accounts convert 1:1 into the user's currency."""
+    await _register_and_login(client, "acc_conv1@example.com")
+    created = await client.post(
+        "/api/v1/accounts",
+        json={
+            "name": "Cash",
+            "kind": "cash",
+            "currency": "EUR",
+            "opening_balance": "12.50",
+        },
+    )
+    account_id = created.json()["id"]
+
+    listed = await client.get("/api/v1/accounts", params={"scope": "me"})
+    read = await client.get(f"/api/v1/accounts/{account_id}")
+
+    assert listed.json()[0]["user_currency"] == "EUR"
+    assert listed.json()[0]["converted_balance"] == "12.50"
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json()["user_currency"] == "EUR"
+    assert read.json()["converted_balance"] == "12.50"
+
+
+async def test_read_account_converts_with_stored_rate(
+    client: AsyncClient, dbsession: AsyncSession
+) -> None:
+    """A foreign-currency balance converts using the stored rates."""
+    await _register_and_login(client, "acc_conv2@example.com")
+    await client.patch("/api/v1/users/me/settings", json={"currency": "GBP"})
+    created = await client.post(
+        "/api/v1/accounts",
+        json={
+            "name": "Wise",
+            "kind": "bank",
+            "currency": "EUR",
+            "opening_balance": "100",
+        },
+    )
+    rates = ExchangeRateQuery(dbsession)
+    base = settings.exchange_rate_base_currency
+    await rates.upsert_for_day("EUR", base, Decimal("0.5"), date.today())
+    await rates.upsert_for_day("GBP", base, Decimal("0.25"), date.today())
+
+    read = await client.get(f"/api/v1/accounts/{created.json()['id']}")
+
+    assert read.json()["user_currency"] == "GBP"
+    assert read.json()["converted_balance"] == "50.00"
+
+
+async def test_read_account_without_rate_has_null_conversion(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no rate in the db nor from the provider the result is null."""
+    await _register_and_login(client, "acc_conv3@example.com")
+    await client.patch("/api/v1/users/me/settings", json={"currency": "CHF"})
+    created = await client.post(
+        "/api/v1/accounts",
+        json={"name": "Cash", "kind": "cash", "currency": "EUR"},
+    )
+    real_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"result": "error", "error-type": "invalid-key"}
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    read = await client.get(f"/api/v1/accounts/{created.json()['id']}")
+
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json()["user_currency"] == "CHF"
+    assert read.json()["converted_balance"] is None
+
+
+async def test_read_unknown_account_is_404(client: AsyncClient) -> None:
+    """Retrieving an account that isn't visible yields 404."""
+    await _register_and_login(client, "acc_conv4@example.com")
+
+    response = await client.get("/api/v1/accounts/00000000-0000-0000-0000-000000000000")
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND

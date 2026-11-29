@@ -72,3 +72,10 @@ class BalanceAdjustmentRead(BaseModel):
     delta: Decimal
     reason: str | None = None
     adjusted_at: date
+
+
+class AccountConvertedRead(AccountRead):
+    """An account plus its current balance in the requesting user's currency."""
+
+    user_currency: str
+    converted_balance: Decimal | None = None

@@ -1,5 +1,13 @@
+from typing import Any
+
+import httpx
+import pytest
 from httpx import AsyncClient
+from sqlmodel.ext.asyncio.session import AsyncSession
 from starlette import status
+
+from app.config.settings import settings
+from app.services.exchange_rate_service import ExchangeRateService
 
 
 async def _register_and_login(client: AsyncClient, email: str) -> None:
@@ -229,3 +237,35 @@ async def test_realising_planned_income_uses_planned_account(
     assert realised.status_code == status.HTTP_200_OK
     incomes = (await client.get("/api/v1/incomes")).json()
     assert [i["account_id"] for i in incomes] == [wise["id"]]
+
+
+async def test_currency_list_includes_provider_currencies(
+    client: AsyncClient, dbsession: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Currencies added by a rate refresh show up in the currency list."""
+    base = settings.exchange_rate_base_currency
+    real_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/codes"):
+            payload: dict[str, Any] = {
+                "result": "success",
+                "supported_codes": [["PLN", "Polish Zloty"]],
+            }
+        else:
+            payload = {"result": "success", "conversion_rates": {"PLN": 4.0}}
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    await ExchangeRateService(dbsession).refresh_rates()
+    await _register_and_login(client, "cur_extend@example.com")
+
+    response = await client.get("/api/v1/currencies")
+
+    listed = {c["code"]: c["name"] for c in response.json()}
+    assert listed["PLN"] == "Polish Zloty"
+    assert base in listed

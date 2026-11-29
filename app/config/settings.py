@@ -70,9 +70,8 @@ class ExchangeRateSettings(BaseSettings):
     """Settings for the daily exchange-rate refresh."""
 
     exchange_rate_api_key: str = ""
-    # exchangerate.host's free tier only supports USD as the source currency.
     exchange_rate_base_currency: str = "USD"
-    exchange_rate_api_url: str = "https://api.exchangerate.host/live"
+    exchange_rate_api_url: str = "https://v6.exchangerate-api.com/v6"
 
 
 class DatabaseSettings(BaseSettings):

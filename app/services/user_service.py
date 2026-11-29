@@ -6,11 +6,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config.settings import settings
+from app.dal.currency_query import CurrencyQuery
 from app.dal.family_member_query import FamilyMemberQuery
 from app.dal.family_query import FamilyQuery
 from app.dal.user_query import UserQuery
+from app.dal.user_settings_query import UserSettingsQuery
 from app.db.sql.models.enums import FamilyRole
-from app.db.sql.models.users import User
+from app.db.sql.models.users import User, UserSettings
 from app.services.auth_service import (
     InvalidTokenError,
     create_token,
@@ -54,6 +56,8 @@ class UserService:
         self.dao = UserQuery(session)
         self.family_member_dao = FamilyMemberQuery(session)
         self.family_dao = FamilyQuery(session)
+        self.settings_dao = UserSettingsQuery(session)
+        self.currency_dao = CurrencyQuery(session)
         self.email_sender = email_sender
 
     async def get_by_id(self, user_id: uuid.UUID) -> User | None:
@@ -303,3 +307,32 @@ class UserService:
 
         await self.dao.clear_otp(user)
         return user
+
+    async def get_settings(self, user: User) -> UserSettings:
+        """
+        Return a user's settings, with defaults for anything never set.
+
+        :param user: the user to look up.
+        :return: the user's settings.
+        """
+        return await self.settings_dao.get_or_default(user.id)
+
+    async def update_settings(self, user: User, **fields: Any) -> UserSettings:
+        """
+        Update a user's settings.
+
+        :param user: the user to update.
+        :param fields: setting values to set, e.g. ``currency``.
+        :raises UnsupportedSettingsCurrencyError: if ``currency`` isn't an
+            active currency.
+        :return: the updated settings.
+        """
+        if "currency" in fields:
+            active = {c.code for c in await self.currency_dao.list_active()}
+            if fields["currency"] not in active:
+                raise UnsupportedSettingsCurrencyError
+        return await self.settings_dao.upsert(user.id, **fields)
+
+
+class UnsupportedSettingsCurrencyError(Exception):
+    """Raised when a settings currency isn't an active ``Currency``."""
