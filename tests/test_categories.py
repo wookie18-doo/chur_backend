@@ -106,3 +106,30 @@ async def test_builtin_category_cannot_be_updated(client: AsyncClient) -> None:
     )
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_family_member_sees_other_members_custom_category(
+    client: AsyncClient,
+) -> None:
+    """Custom categories are shared across family members, not strangers."""
+    await _register_and_login(client, "catfo@example.com")
+    await client.post("/api/v1/families", json={"name": "F"})
+    await client.post(
+        "/api/v1/categories", json={"name": "FamilyPets", "kind": "expense"}
+    )
+    await client.post("/api/v1/auth/logout")
+    await _register_and_login(client, "catstranger@example.com")
+    stranger = await client.get("/api/v1/categories", params={"kind": "expense"})
+    await client.post("/api/v1/auth/logout")
+    await _register_and_login(client, "catfm@example.com")
+    member_id = (await client.get("/api/v1/users/me")).json()["id"]
+    await client.post("/api/v1/auth/logout")
+    await _register_and_login(client, "catfo@example.com")
+    await client.post("/api/v1/families/members", json={"user_id": member_id})
+    await client.post("/api/v1/auth/logout")
+    await _register_and_login(client, "catfm@example.com")
+
+    member = await client.get("/api/v1/categories", params={"kind": "expense"})
+
+    assert "FamilyPets" in {c["name"] for c in member.json()}
+    assert "FamilyPets" not in {c["name"] for c in stranger.json()}

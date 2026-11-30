@@ -7,6 +7,7 @@ from app.dal.category_query import CategoryQuery
 from app.db.sql.models.category import Category
 from app.db.sql.models.enums import CategoryColor, CategoryKind
 from app.db.sql.models.users import User
+from app.services.visibility_service import VisibilityService
 
 
 class CategoryNotOwnedError(Exception):
@@ -36,9 +37,12 @@ class CategoryService:
 
         :param user: user requesting the list.
         :param kind: expense or income.
-        :return: built-in categories plus the user's own.
+        :return: built-in categories plus those owned by the user's family.
         """
-        return await self.categories.list_visible(user.id, kind)
+        owner_ids = await VisibilityService(user.id, self.session).visible_owner_ids(
+            scope="family"
+        )
+        return await self.categories.list_visible(owner_ids, kind)
 
     async def create(
         self,

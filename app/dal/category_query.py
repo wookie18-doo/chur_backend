@@ -21,15 +21,15 @@ class CategoryQuery(CategoryDAO):
     """Everything ``CategoryService`` needs to read and write category data."""
 
     async def list_visible(
-        self, user_id: uuid.UUID, kind: CategoryKind
+        self, owner_ids: set[uuid.UUID], kind: CategoryKind
     ) -> list[Category]:
         """
         Fetch every category of ``kind`` a user may file a record under.
 
         That's every built-in category (``owner_id IS NULL``) plus the
-        user's own custom ones.
+        custom ones owned by anyone in ``owner_ids``.
 
-        :param user_id: user requesting the list.
+        :param owner_ids: owners whose custom categories are in scope.
         :param kind: expense or income.
         :return: matching categories, built-ins first.
         """
@@ -39,7 +39,7 @@ class CategoryQuery(CategoryDAO):
             .where(
                 or_(
                     col(Category.owner_id).is_(None),
-                    Category.owner_id == user_id,
+                    col(Category.owner_id).in_(owner_ids),
                 )
             )
             .order_by(col(Category.owner_id).is_not(None), Category.name)

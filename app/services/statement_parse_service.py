@@ -346,8 +346,8 @@ class StatementParseService:
         parts = [_file_part(name, data) for name, data in files]
 
         categories = [
-            *await self.categories.list_visible(actor.id, CategoryKind.EXPENSE),
-            *await self.categories.list_visible(actor.id, CategoryKind.INCOME),
+            *await self.categories.list_visible({actor.id}, CategoryKind.EXPENSE),
+            *await self.categories.list_visible({actor.id}, CategoryKind.INCOME),
         ]
         kinds = {int(c.id): c.kind for c in categories if c.id is not None}
         category_list = "\n".join(
