@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.api.v1.planned_spents.schema import PlannedSpentRead
 from app.api.v1.wishlists.schema import WishlistItemRead
 from app.db.sql.models.enums import Visibility
 
@@ -22,6 +23,7 @@ class AnalyticSpentRead(BaseModel):
     spent_at: date
     visibility: Visibility
     wishlist_item_id: uuid.UUID | None = None
+    planned_spent_id: uuid.UUID | None = None
 
 
 class PlannedCategoryRead(BaseModel):
@@ -64,3 +66,38 @@ class CompletedSpentsRead(BaseModel):
     date_to: date
     total: Decimal
     categories: list[CompletedCategoryRead]
+
+
+class PlannedSpentGroupRead(BaseModel):
+    """Represents a planned spent with its attached items and spents."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    planned_spent: PlannedSpentRead
+    items_total: Decimal
+    items: list[WishlistItemRead]
+    spents_total: Decimal
+    spents: list[AnalyticSpentRead]
+    remaining: Decimal
+
+
+class UnknownSpentsRead(BaseModel):
+    """Represents in-range spents attached to no visible planned spent."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    total: Decimal
+    spents: list[AnalyticSpentRead]
+
+
+class PlannedSpentsAnalyticRead(BaseModel):
+    """Represents the planned-spents analytic for a date range."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    date_from: date
+    date_to: date
+    planned_total: Decimal
+    spents_total: Decimal
+    groups: list[PlannedSpentGroupRead]
+    unknown: UnknownSpentsRead

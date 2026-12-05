@@ -10,6 +10,7 @@ from app.api.v1 import (
     incomes,
     monitoring,
     planned_incomes,
+    planned_spents,
     recurring,
     reports,
     spents,
@@ -32,6 +33,7 @@ v1_router.include_router(spents.router)
 v1_router.include_router(incomes.router)
 v1_router.include_router(wishlists.router)
 v1_router.include_router(planned_incomes.router)
+v1_router.include_router(planned_spents.router)
 v1_router.include_router(reports.router)
 v1_router.include_router(recurring.router)
 v1_router.include_router(imports.router)

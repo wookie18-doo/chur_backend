@@ -52,6 +52,7 @@ class SpentRead(BaseModel):
     visibility: Visibility
     item_count: int = 0
     wishlist_item_id: uuid.UUID | None = None
+    planned_spent_id: uuid.UUID | None = None
     recurring_occurrence_id: uuid.UUID | None = None
 
 

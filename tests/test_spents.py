@@ -333,3 +333,63 @@ async def test_family_member_cannot_edit_private_spent(
 
     assert patch.status_code == status.HTTP_404_NOT_FOUND
     assert delete.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def _attach_two_of_three(client: AsyncClient) -> str:
+    account_id = await _create_account(client)
+    category_id = await _groceries_category_id(client)
+    plan = await client.post(
+        "/api/v1/planned-spents",
+        json={"name": "Food", "category_id": category_id, "amount": "300.00"},
+    )
+    ids = []
+    for amount in ("10.00", "20.00", "30.00"):
+        created = await client.post(
+            "/api/v1/spents",
+            json={
+                "account_id": account_id,
+                "category_id": category_id,
+                "amount": amount,
+                "spent_at": "2026-11-20",
+            },
+        )
+        ids.append(created.json()["id"])
+    plan_id: str = plan.json()["id"]
+    await client.post(
+        f"/api/v1/planned-spents/{plan_id}/spents", json={"spent_ids": ids[:2]}
+    )
+    return plan_id
+
+
+async def test_filter_by_planned_spent_id(client: AsyncClient) -> None:
+    """planned_spent_id returns only the spents attached to that plan."""
+    await _register_and_login(client, "sp20@example.com")
+    plan_id = await _attach_two_of_three(client)
+
+    response = await client.get("/api/v1/spents", params={"planned_spent_id": plan_id})
+
+    assert len(response.json()) == 2
+    assert all(s["planned_spent_id"] == plan_id for s in response.json())
+
+
+async def test_filter_planned_attached_unattached_all(client: AsyncClient) -> None:
+    """planned=attached/unattached/omitted give 2 / 1 / 3 spents."""
+    await _register_and_login(client, "sp21@example.com")
+    await _attach_two_of_three(client)
+
+    attached = await client.get("/api/v1/spents", params={"planned": "attached"})
+    unattached = await client.get("/api/v1/spents", params={"planned": "unattached"})
+    everything = await client.get("/api/v1/spents")
+
+    assert len(attached.json()) == 2
+    assert len(unattached.json()) == 1
+    assert len(everything.json()) == 3
+
+
+async def test_filter_planned_invalid_value_422(client: AsyncClient) -> None:
+    """An unknown planned value is rejected."""
+    await _register_and_login(client, "sp22@example.com")
+
+    response = await client.get("/api/v1/spents", params={"planned": "nope"})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

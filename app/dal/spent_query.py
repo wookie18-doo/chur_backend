@@ -15,7 +15,7 @@ from decimal import Decimal
 from sqlmodel import col, func, or_, select
 
 from app.dal.sql.spent_dao import SpentDAO
-from app.db.sql.models.enums import Visibility
+from app.db.sql.models.enums import PlannedLink, Visibility
 from app.db.sql.models.spent import Spent, SpentItem
 
 
@@ -31,6 +31,8 @@ class SpentQuery(SpentDAO):
         date_to: date | None = None,
         category_id: int | None = None,
         account_id: uuid.UUID | None = None,
+        planned_spent_id: uuid.UUID | None = None,
+        planned_link: PlannedLink = PlannedLink.ALL,
     ) -> list[Spent]:
         """
         Fetch spents visible to ``requester_id`` among ``owner_ids``.
@@ -48,6 +50,9 @@ class SpentQuery(SpentDAO):
         :param date_to: latest ``spent_at`` to include, inclusive.
         :param category_id: restrict to one category.
         :param account_id: restrict to one account.
+        :param planned_spent_id: restrict to one planned spent; wins over
+            ``planned_link``.
+        :param planned_link: restrict to attached/unattached spents.
         :return: matching spents, most recent first.
         """
         query = (
@@ -68,6 +73,12 @@ class SpentQuery(SpentDAO):
             query = query.where(Spent.category_id == category_id)
         if account_id is not None:
             query = query.where(Spent.account_id == account_id)
+        if planned_spent_id is not None:
+            query = query.where(Spent.planned_spent_id == planned_spent_id)
+        elif planned_link == PlannedLink.ATTACHED:
+            query = query.where(col(Spent.planned_spent_id).is_not(None))
+        elif planned_link == PlannedLink.UNATTACHED:
+            query = query.where(col(Spent.planned_spent_id).is_(None))
         query = query.order_by(col(Spent.spent_at).desc())
         result = await self.session.exec(query)
         return list(result.all())
@@ -297,6 +308,21 @@ class SpentQuery(SpentDAO):
         query = (
             select(Spent)
             .where(Spent.wishlist_item_id == wishlist_item_id)
+            .order_by(col(Spent.spent_at).desc())
+        )
+        result = await self.session.exec(query)
+        return list(result.all())
+
+    async def list_by_planned_spent(self, planned_spent_id: uuid.UUID) -> list[Spent]:
+        """
+        Fetch every spent attached to one planned spent, any owner.
+
+        :param planned_spent_id: planned spent to look up.
+        :return: matching spents, most recent first.
+        """
+        query = (
+            select(Spent)
+            .where(Spent.planned_spent_id == planned_spent_id)
             .order_by(col(Spent.spent_at).desc())
         )
         result = await self.session.exec(query)

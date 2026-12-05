@@ -31,6 +31,15 @@ class Spent(Base, table=True):
             sa.Uuid(), sa.ForeignKey("wishlist_item.id", ondelete="SET NULL")
         ),
     )
+    # SET NULL so deleting a plan never touches real spents.
+    planned_spent_id: uuid.UUID | None = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Uuid(),
+            sa.ForeignKey("planned_spent.id", ondelete="SET NULL"),
+            index=True,
+        ),
+    )
     # SET NULL: deleting a recurring rule cascades to its occurrences, and
     # must never delete or block the real spents they were confirmed into.
     recurring_occurrence_id: uuid.UUID | None = Field(

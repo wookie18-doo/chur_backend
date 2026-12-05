@@ -16,6 +16,7 @@ from app.api.v1.spents.schema import (
     SpentRead,
     SpentUpdate,
 )
+from app.db.sql.models.enums import PlannedLink
 from app.db.sql.models.spent import Spent, SpentItem
 from app.db.sql.models.users import User
 from app.services.spent_service import (
@@ -39,6 +40,7 @@ def _spent_to_read(spent: Spent, *, item_count: int) -> SpentRead:
         visibility=spent.visibility,
         item_count=item_count,
         wishlist_item_id=spent.wishlist_item_id,
+        planned_spent_id=spent.planned_spent_id,
         recurring_occurrence_id=spent.recurring_occurrence_id,
     )
 
@@ -58,6 +60,8 @@ async def list_spents(
     date_to: date | None = Query(None),
     category_id: int | None = Query(None),
     account_id: uuid.UUID | None = Query(None),
+    planned_spent_id: uuid.UUID | None = Query(None),
+    planned: PlannedLink = Query(PlannedLink.ALL),
     user: RequestUser = Depends(require_auth),
     spent_service: SpentService = Depends(get_spent_service),
 ) -> list[SpentRead]:
@@ -69,6 +73,8 @@ async def list_spents(
     :param date_to: latest date to include, inclusive.
     :param category_id: restrict to one category.
     :param account_id: restrict to one account.
+    :param planned_spent_id: restrict to one planned spent.
+    :param planned: ``all``, ``attached`` or ``unattached`` to a planned spent.
     :param user: the authenticated user.
     :param spent_service: spent service.
     :return: matching spents, each with its line-item count.
@@ -80,6 +86,8 @@ async def list_spents(
         date_to=date_to,
         category_id=category_id,
         account_id=account_id,
+        planned_spent_id=planned_spent_id,
+        planned_link=planned,
     )
     return await _to_read(spent_service, spents)
 

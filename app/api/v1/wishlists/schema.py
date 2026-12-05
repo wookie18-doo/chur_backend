@@ -75,6 +75,7 @@ class WishlistItemRead(BaseModel):
     visibility: Visibility | None = None
     status: PlanStatus
     realised_spent_id: uuid.UUID | None = None
+    planned_spent_id: uuid.UUID | None = None
     account_id: uuid.UUID | None = None
     description: str | None = None
     link: str | None = None

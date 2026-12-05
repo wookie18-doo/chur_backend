@@ -8,7 +8,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.dal.account_query import AccountQuery
 from app.dal.spent_item_query import SpentItemQuery
 from app.dal.spent_query import SpentQuery
-from app.db.sql.models.enums import Visibility
+from app.db.sql.models.enums import PlannedLink, Visibility
 from app.db.sql.models.spent import Spent, SpentItem
 from app.db.sql.models.users import User
 from app.services.visibility_service import VisibilityService
@@ -157,6 +157,8 @@ class SpentService:
         date_to: date | None = None,
         category_id: int | None = None,
         account_id: uuid.UUID | None = None,
+        planned_spent_id: uuid.UUID | None = None,
+        planned_link: PlannedLink = PlannedLink.ALL,
     ) -> list[Spent]:
         """
         List spents visible to ``actor``.
@@ -167,6 +169,8 @@ class SpentService:
         :param date_to: latest ``spent_at`` to include, inclusive.
         :param category_id: restrict to one category.
         :param account_id: restrict to one account.
+        :param planned_spent_id: restrict to one planned spent.
+        :param planned_link: restrict to attached/unattached spents.
         :return: matching spents, most recent first.
         """
         visibility_service = VisibilityService(actor.id, self.session)
@@ -178,6 +182,8 @@ class SpentService:
             date_to=date_to,
             category_id=category_id,
             account_id=account_id,
+            planned_spent_id=planned_spent_id,
+            planned_link=planned_link,
         )
 
     async def list_realise_candidates(
@@ -318,6 +324,24 @@ class SpentService:
         """
         visibility_service = VisibilityService(actor.id, self.session)
         spents = await self.spents.list_by_wishlist_item(wishlist_item_id)
+        return [
+            spent
+            for spent in spents
+            if await visibility_service.can_view(spent.user_id, spent.visibility)
+        ]
+
+    async def list_for_planned_spent(
+        self, actor: User, planned_spent_id: uuid.UUID
+    ) -> list[Spent]:
+        """
+        List the spents attached to a planned spent that ``actor`` may see.
+
+        :param actor: user requesting the list.
+        :param planned_spent_id: planned spent the spents are attached to.
+        :return: matching spents, most recent first.
+        """
+        visibility_service = VisibilityService(actor.id, self.session)
+        spents = await self.spents.list_by_planned_spent(planned_spent_id)
         return [
             spent
             for spent in spents

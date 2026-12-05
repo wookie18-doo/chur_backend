@@ -74,3 +74,11 @@ class ImportedTransactionStatus(enum.StrEnum):
     IMPORTED = "imported"
     DUPLICATE_SKIPPED = "duplicate_skipped"
     FAILED = "failed"
+
+
+class PlannedLink(enum.StrEnum):
+    """Filter on whether a spent is attached to a planned spent."""
+
+    ALL = "all"
+    ATTACHED = "attached"
+    UNATTACHED = "unattached"

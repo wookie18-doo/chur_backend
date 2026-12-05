@@ -85,3 +85,53 @@ class WishlistItemQuery(WishlistItemDAO):
         )
         result = await self.session.exec(query)
         return list(result.all())
+
+    async def list_by_planned_spent(
+        self, planned_spent_id: uuid.UUID
+    ) -> list[WishlistItem]:
+        """
+        Fetch every wishlist item attached to one planned spent, any owner.
+
+        :param planned_spent_id: planned spent to look up.
+        :return: its attached items, by name.
+        """
+        query = (
+            select(WishlistItem)
+            .where(WishlistItem.planned_spent_id == planned_spent_id)
+            .order_by(col(WishlistItem.name))
+        )
+        result = await self.session.exec(query)
+        return list(result.all())
+
+    async def list_for_planned_spents(
+        self, requester_id: uuid.UUID, planned_spent_ids: set[uuid.UUID]
+    ) -> list[WishlistItem]:
+        """
+        Fetch items attached to any of ``planned_spent_ids``, visibly.
+
+        The wishlist owner sees every item, anyone else needs both the
+        wishlist and the item's effective visibility to be
+        ``Visibility.FAMILY`` -- same rule as :meth:`list_for_range`.
+
+        :param requester_id: user asking for the items.
+        :param planned_spent_ids: planned spents whose items are wanted.
+        :return: matching items, by name.
+        """
+        effective = func.coalesce(WishlistItem.visibility, Wishlist.visibility)
+        query = (
+            select(WishlistItem)
+            .join(Wishlist, col(Wishlist.id) == col(WishlistItem.wishlist_id))
+            .where(col(WishlistItem.planned_spent_id).in_(planned_spent_ids))
+            .where(
+                or_(
+                    Wishlist.user_id == requester_id,
+                    and_(
+                        Wishlist.visibility == Visibility.FAMILY,
+                        effective == Visibility.FAMILY,
+                    ),
+                )
+            )
+            .order_by(col(WishlistItem.name))
+        )
+        result = await self.session.exec(query)
+        return list(result.all())

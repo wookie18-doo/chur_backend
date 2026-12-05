@@ -66,5 +66,14 @@ class WishlistItem(Base, table=True):
     frequency: RecurrenceFrequency | None = Field(default=None)
     repeat_until: date | None = Field(default=None)
     repeat_anchor_day: int | None = Field(default=None)
+    # SET NULL so deleting a plan never touches wishlist items.
+    planned_spent_id: uuid.UUID | None = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Uuid(),
+            sa.ForeignKey("planned_spent.id", ondelete="SET NULL"),
+            index=True,
+        ),
+    )
     description: str | None = Field(default=None, max_length=500)
     link: str | None = Field(default=None, max_length=2048)

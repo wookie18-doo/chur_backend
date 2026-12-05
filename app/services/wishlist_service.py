@@ -498,3 +498,15 @@ class WishlistService:
         """
         item = await self._get_visible_item(actor, item_id)
         return await self.spent_service.list_for_wishlist_item(actor, item.id)
+
+    async def get_editable_item(self, actor: User, item_id: uuid.UUID) -> WishlistItem:
+        """
+        Fetch a wishlist item ``actor`` is allowed to change.
+
+        :param actor: user requesting the item.
+        :param item_id: item to fetch.
+        :raises WishlistNotFoundError: if it doesn't exist or ``actor`` may
+            not edit it.
+        :return: the item.
+        """
+        return await self._get_owned_item(actor, item_id)
