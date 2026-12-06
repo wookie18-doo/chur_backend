@@ -39,6 +39,12 @@ But you have to rebuild image every time you modify `uv.lock` or `pyproject.toml
 docker compose build
 ```
 
+## Visibility and editing
+
+Every object with a visibility setting follows one rule: if it is visible to
+the family, any family member may edit and delete it; if it is visible only
+to its owner, only the owner may edit it.
+
 ## Project structure
 
 ```bash

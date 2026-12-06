@@ -50,7 +50,10 @@ class TransferService:
         to_account_id: uuid.UUID,
     ) -> tuple[Account, Account]:
         source = await self.account_queries.get(from_account_id)
-        if source is None or source.user_id != actor.id:
+        if source is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(source.user_id, Visibility.FAMILY):
             raise InvalidAccountError
         target = await self.account_queries.get(to_account_id)
         if target is None or to_account_id == from_account_id:
@@ -122,7 +125,10 @@ class TransferService:
 
     async def _get_owned(self, actor: User, transfer_id: uuid.UUID) -> Transfer:
         transfer = await self.transfers.get(transfer_id)
-        if transfer is None or transfer.user_id != actor.id:
+        if transfer is None:
+            raise TransferNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(transfer.user_id, transfer.visibility):
             raise TransferNotFoundError
         return transfer
 

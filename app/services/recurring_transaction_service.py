@@ -195,14 +195,20 @@ class RecurringTransactionService:
 
     async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
         account = await AccountQuery(self.session).get(account_id)
-        if account is None or account.user_id != actor.id:
+        if account is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
 
     async def _get_owned(
         self, actor: User, recurring_transaction_id: uuid.UUID
     ) -> RecurringTransaction:
         rule = await self.recurring.get(recurring_transaction_id)
-        if rule is None or rule.user_id != actor.id:
+        if rule is None:
+            raise RecurringTransactionNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(rule.user_id, rule.visibility):
             raise RecurringTransactionNotFoundError
         return rule
 
@@ -376,7 +382,10 @@ class RecurringTransactionService:
         if occurrence is None:
             raise OccurrenceNotFoundError
         rule = await self.recurring.get(occurrence.recurring_transaction_id)
-        if rule is None or rule.user_id != actor.id:
+        if rule is None:
+            raise OccurrenceNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(rule.user_id, rule.visibility):
             raise OccurrenceNotFoundError
         return occurrence, rule
 

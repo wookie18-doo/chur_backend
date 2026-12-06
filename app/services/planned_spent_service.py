@@ -92,7 +92,12 @@ class PlannedSpentService:
         self, actor: User, planned_spent_id: uuid.UUID
     ) -> PlannedSpent:
         planned_spent = await self.planned_spents.get(planned_spent_id)
-        if planned_spent is None or planned_spent.user_id != actor.id:
+        if planned_spent is None:
+            raise PlannedSpentNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(
+            planned_spent.user_id, planned_spent.visibility
+        ):
             raise PlannedSpentNotFoundError
         return planned_spent
 

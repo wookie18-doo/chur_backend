@@ -1,4 +1,5 @@
-from httpx import AsyncClient
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from starlette import status
 
 
@@ -310,3 +311,37 @@ async def test_repeat_false_clears_repeat_on_update(client: AsyncClient) -> None
 
     assert response.json()["repeat"] is False
     assert response.json()["frequency"] is None
+
+
+async def test_family_edit_follows_visibility(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A member edits a FAMILY planned income but not a PRIVATE one."""
+    await _register_and_login(client, "pi20owner@example.com")
+    category_id = await _other_income_category_id(client)
+    plans = {}
+    for visibility in ("family", "private"):
+        created = await client.post(
+            "/api/v1/planned-incomes",
+            json={
+                "name": visibility,
+                "category_id": category_id,
+                "amount": "10.00",
+                "visibility": visibility,
+            },
+        )
+        plans[visibility] = created.json()["id"]
+
+    async with AsyncClient(
+        transport=ASGITransport(fastapi_app), base_url="http://test", timeout=2.0
+    ) as member:
+        await _register_and_login(member, "pi20member@example.com")
+        member_id = (await member.get("/api/v1/users/me")).json()["id"]
+        await client.post("/api/v1/families", json={"name": "The Smiths"})
+        await client.post("/api/v1/families/members", json={"user_id": member_id})
+        base = "/api/v1/planned-incomes"
+        shared = await member.patch(f"{base}/{plans['family']}", json={"name": "X"})
+        private = await member.patch(f"{base}/{plans['private']}", json={"name": "X"})
+
+    assert shared.status_code == status.HTTP_200_OK
+    assert private.status_code == status.HTTP_404_NOT_FOUND

@@ -53,7 +53,10 @@ class PlannedIncomeService:
 
     async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
         account = await self.account_queries.get(account_id)
-        if account is None or account.user_id != actor.id:
+        if account is None:
+            raise InvalidAccountError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
 
     async def create(
@@ -108,7 +111,12 @@ class PlannedIncomeService:
         self, actor: User, planned_income_id: uuid.UUID
     ) -> PlannedIncome:
         planned_income = await self.planned_incomes.get(planned_income_id)
-        if planned_income is None or planned_income.user_id != actor.id:
+        if planned_income is None:
+            raise PlannedIncomeNotFoundError
+        visibility_service = VisibilityService(actor.id, self.session)
+        if not await visibility_service.can_edit(
+            planned_income.user_id, planned_income.visibility
+        ):
             raise PlannedIncomeNotFoundError
         return planned_income
 

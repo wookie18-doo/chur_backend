@@ -120,15 +120,32 @@ async def test_family_scope_hides_private(
     assert visible.status_code == status.HTTP_200_OK
 
 
-async def test_other_user_cannot_update_or_delete(
+async def test_family_member_can_update_and_delete_shared(
     client: AsyncClient, fastapi_app: FastAPI
 ) -> None:
-    """Only the owner may patch or delete a planned spent."""
+    """A FAMILY planned spent is editable and deletable by a member."""
     await _register_and_login(client, "ps4owner@example.com")
     plan = await _create_plan(client, visibility="family")
 
     async with _second_client(fastapi_app) as member:
         await _join_family(client, member, "ps4member@example.com")
+        patch = await member.patch(f"{BASE}/{plan['id']}", json={"name": "X"})
+        delete = await member.delete(f"{BASE}/{plan['id']}")
+
+    assert patch.status_code == status.HTTP_200_OK
+    assert patch.json()["name"] == "X"
+    assert delete.status_code == status.HTTP_204_NO_CONTENT
+
+
+async def test_family_member_cannot_edit_private(
+    client: AsyncClient, fastapi_app: FastAPI
+) -> None:
+    """A PRIVATE planned spent stays owner-only for writes."""
+    await _register_and_login(client, "ps4aowner@example.com")
+    plan = await _create_plan(client, visibility="private")
+
+    async with _second_client(fastapi_app) as member:
+        await _join_family(client, member, "ps4amember@example.com")
         patch = await member.patch(f"{BASE}/{plan['id']}", json={"name": "X"})
         delete = await member.delete(f"{BASE}/{plan['id']}")
 
