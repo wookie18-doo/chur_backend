@@ -71,8 +71,12 @@ class OpenRouterClient:
             response.raise_for_status()
             body = response.json()
             content = body["choices"][0]["message"]["content"]
+        except httpx.HTTPStatusError as exc:
+            # The status line alone hides why OpenRouter refused the request.
+            body = exc.response.text[:500]
+            raise OpenRouterError(f"{exc} -- {body}") from exc
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-            raise OpenRouterError(str(exc)) from exc
+            raise OpenRouterError(f"{type(exc).__name__}: {exc}") from exc
         if not isinstance(content, str) or not content.strip():
             raise OpenRouterError("Empty reply from OpenRouter.")
         return content

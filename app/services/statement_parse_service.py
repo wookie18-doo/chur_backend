@@ -318,8 +318,10 @@ class StatementParseService:
         try:
             rows, skipped = await self._parse_files(job, files)
         except OpenRouterNotConfiguredError:
+            logger.error("Statement parse job {}: OpenRouter key unset", job_id)
             await self._fail(job_id, "Statement parsing is not configured.")
-        except (OpenRouterError, StatementParseError):
+        except (OpenRouterError, StatementParseError) as exc:
+            logger.error("Statement parse job {} failed: {}", job_id, exc)
             await self._fail(job_id, "Could not parse the statement.")
         except Exception:
             logger.exception("Statement parse job {} crashed", job_id)
