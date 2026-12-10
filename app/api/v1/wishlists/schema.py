@@ -130,6 +130,8 @@ class WishlistCandidateSpentRead(BaseModel):
     account_id: uuid.UUID
     category_id: int
     amount: Decimal
+    currency: str
+    profile_currency_amount: Decimal | None = None
     spent_at: date
 
 
@@ -166,6 +168,8 @@ class WishlistItemSpentRead(BaseModel):
     account_id: uuid.UUID
     category_id: int
     amount: Decimal
+    currency: str
+    profile_currency_amount: Decimal | None = None
     description: str | None = None
     spent_at: date
     visibility: Visibility

@@ -5,7 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.base.base import RequestUser
 from app.api.dependencies.auth import require_auth
+from app.api.dependencies.row_currency import get_row_currency_service
 from app.api.dependencies.wishlists import get_wishlist_service
+from app.api.v1.profile_amounts import with_profile_amounts
 from app.api.v1.wishlists.schema import (
     WishlistCandidateSpentRead,
     WishlistCreate,
@@ -19,10 +21,10 @@ from app.api.v1.wishlists.schema import (
     WishlistRead,
     WishlistUpdate,
 )
-from app.db.sql.models.spent import Spent
 from app.db.sql.models.users import User
 from app.db.sql.models.wishlist import Wishlist, WishlistItem
 from app.services.plan_repeat import InvalidRepeatError, repeat_fields
+from app.services.row_currency_service import RowCurrencyService
 from app.services.wishlist_service import (
     InvalidAccountError,
     InvalidSpentError,
@@ -329,7 +331,8 @@ async def list_wishlist_item_candidates(
     item_id: uuid.UUID,
     user: RequestUser = Depends(require_auth),
     wishlist_service: WishlistService = Depends(get_wishlist_service),
-) -> list[Spent]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[WishlistCandidateSpentRead]:
     """
     Suggest existing spents an item could plausibly be realised against.
 
@@ -338,17 +341,20 @@ async def list_wishlist_item_candidates(
     :param item_id: item to suggest candidates for.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404, if the item isn't editable.
     :return: candidate spents, most recent first.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await wishlist_service.list_realise_candidates(
-            cast(User, user.unwrap()), item_id
-        )
+        spents = await wishlist_service.list_realise_candidates(actor, item_id)
     except WishlistNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
         ) from exc
+    return await with_profile_amounts(
+        currency_service, actor, spents, WishlistCandidateSpentRead
+    )
 
 
 @router.post("/items/{item_id}/realise", response_model=WishlistItemRead)
@@ -398,24 +404,28 @@ async def list_wishlist_item_spents(
     item_id: uuid.UUID,
     user: RequestUser = Depends(require_auth),
     wishlist_service: WishlistService = Depends(get_wishlist_service),
-) -> list[Spent]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[WishlistItemSpentRead]:
     """
     List the spents attached to a planned item.
 
     :param item_id: item to list spents for.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404, if the item isn't visible.
     :return: attached spents, most recent first.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await wishlist_service.list_item_spents(
-            cast(User, user.unwrap()), item_id
-        )
+        spents = await wishlist_service.list_item_spents(actor, item_id)
     except WishlistNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
         ) from exc
+    return await with_profile_amounts(
+        currency_service, actor, spents, WishlistItemSpentRead
+    )
 
 
 @router.post("/items/{item_id}/spents", response_model=list[WishlistItemSpentRead])
@@ -424,7 +434,8 @@ async def attach_wishlist_item_spents(
     payload: WishlistItemSpentsAttach,
     user: RequestUser = Depends(require_auth),
     wishlist_service: WishlistService = Depends(get_wishlist_service),
-) -> list[Spent]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[WishlistItemSpentRead]:
     """
     Attach several existing spents to one planned item.
 
@@ -432,13 +443,13 @@ async def attach_wishlist_item_spents(
     :param payload: ids of the spents to attach.
     :param user: the authenticated user.
     :param wishlist_service: wishlist service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404/400, see the service's own errors.
     :return: every spent now attached to the item.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await wishlist_service.attach_spents(
-            cast(User, user.unwrap()), item_id, payload.spent_ids
-        )
+        spents = await wishlist_service.attach_spents(actor, item_id, payload.spent_ids)
     except WishlistNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Item not found."
@@ -448,6 +459,9 @@ async def attach_wishlist_item_spents(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="spent_ids must only name spents you may edit.",
         ) from exc
+    return await with_profile_amounts(
+        currency_service, actor, spents, WishlistItemSpentRead
+    )
 
 
 @router.delete(

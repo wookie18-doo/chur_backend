@@ -7,9 +7,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.dal.account_query import AccountQuery
 from app.dal.income_query import IncomeQuery
+from app.db.sql.models.account import Account
 from app.db.sql.models.enums import Visibility
 from app.db.sql.models.income import Income
 from app.db.sql.models.users import User
+from app.services.row_currency_service import (
+    CurrencyWithoutAmountError,
+    RowCurrencyService,
+)
 from app.services.visibility_service import VisibilityService
 
 
@@ -34,8 +39,9 @@ class IncomeService:
         self.session = session
         self.incomes = IncomeQuery(session)
         self.account_queries = AccountQuery(session)
+        self.row_currency = RowCurrencyService(session)
 
-    async def _check_account(self, actor: User, account_id: uuid.UUID) -> None:
+    async def _check_account(self, actor: User, account_id: uuid.UUID) -> Account:
         account = await self.account_queries.get(account_id)
         if account is None:
             raise InvalidAccountError
@@ -43,6 +49,7 @@ class IncomeService:
         # Accounts have no visibility column: every one is family-shared.
         if not await visibility_service.can_edit(account.user_id, Visibility.FAMILY):
             raise InvalidAccountError
+        return account
 
     async def create(
         self,
@@ -54,6 +61,7 @@ class IncomeService:
         received_at: date,
         description: str | None = None,
         visibility: Visibility = Visibility.PRIVATE,
+        currency: str | None = None,
         planned_income_id: uuid.UUID | None = None,
         recurring_occurrence_id: uuid.UUID | None = None,
     ) -> Income:
@@ -68,6 +76,7 @@ class IncomeService:
         :param received_at: date it happened.
         :param description: free-text note.
         :param visibility: who besides ``actor`` may see it.
+        :param currency: currency ``amount`` is in; the account's if omitted.
         :param planned_income_id: the planned income this realises, if
             any (set by ``PlannedIncomeService.realise``'s
             create-a-new-income path).
@@ -75,14 +84,21 @@ class IncomeService:
             confirms, if any (set by ``RecurringTransactionService``).
         :raises InvalidAccountError: if ``account_id`` is outside
             ``actor``'s family.
+        :raises UnsupportedCurrencyError: if ``currency`` isn't active.
+        :raises CurrencyConversionUnavailableError: if ``currency`` differs
+            from the account's and no exchange rate is available.
         :return: the created income.
         """
-        await self._check_account(actor, account_id)
+        account = await self._check_account(actor, account_id)
+        amount = await self.row_currency.to_account_currency(
+            account.currency, amount, currency
+        )
         return await self.incomes.create(
             user_id=actor.id,
             account_id=account_id,
             category_id=category_id,
             amount=amount,
+            currency=account.currency,
             received_at=received_at,
             description=description,
             recurring_occurrence_id=recurring_occurrence_id,
@@ -127,13 +143,29 @@ class IncomeService:
         :param income_id: income to update.
         :param fields: field values to set.
         :raises IncomeNotFoundError: if ``actor`` may not edit it.
-        :raises InvalidAccountError: if ``account_id`` is being changed
-            to one outside ``actor``'s family.
+        :raises InvalidAccountError: if the account is outside ``actor``'s
+            family.
+        :raises CurrencyWithoutAmountError: if ``currency`` comes without
+            ``amount``.
+        :raises UnsupportedCurrencyError: if ``currency`` isn't active.
+        :raises CurrencyConversionUnavailableError: if no rate is available.
         :return: the updated income.
         """
-        await self._get_owned(actor, income_id)
+        row = await self._get_owned(actor, income_id)
         if "account_id" in fields:
-            await self._check_account(actor, cast(uuid.UUID, fields["account_id"]))
+            account = await self._check_account(
+                actor, cast(uuid.UUID, fields["account_id"])
+            )
+        else:
+            account = cast(Account, await self.account_queries.get(row.account_id))
+        currency = cast("str | None", fields.pop("currency", None))
+        if currency is not None and "amount" not in fields:
+            raise CurrencyWithoutAmountError
+        if "amount" in fields:
+            fields["amount"] = await self.row_currency.to_account_currency(
+                account.currency, cast(Decimal, fields["amount"]), currency
+            )
+            fields["currency"] = account.currency
         return cast(Income, await self.incomes.update(income_id, **fields))
 
     async def delete(self, actor: User, income_id: uuid.UUID) -> None:

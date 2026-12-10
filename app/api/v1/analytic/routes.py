@@ -1,4 +1,8 @@
+import uuid
+from collections.abc import Iterable
 from datetime import date
+from decimal import Decimal
+from itertools import chain
 from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,6 +11,7 @@ from app.api.base.base import RequestUser
 from app.api.dependencies.analytics import get_analytic_service
 from app.api.dependencies.auth import require_auth
 from app.api.v1.analytic.schema import (
+    AnalyticSpentRead,
     CompletedSpentsRead,
     PlannedSpentsAnalyticRead,
     PlannedSpentsRead,
@@ -15,10 +20,8 @@ from app.db.sql.models.enums import PlannedLink
 from app.db.sql.models.users import User
 from app.services.analytic_service import (
     AnalyticService,
-    CompletedSpents,
     InvalidDateRangeError,
     PlannedSpents,
-    PlannedSpentsAnalytic,
 )
 
 router = APIRouter(prefix="/analytic", tags=["analytic"])
@@ -71,7 +74,7 @@ async def read_completed_spents(
     planned: PlannedLink = Query(PlannedLink.ALL),
     user: RequestUser = Depends(require_auth),
     analytic_service: AnalyticService = Depends(get_analytic_service),
-) -> CompletedSpents:
+) -> CompletedSpentsRead:
     """
     Group the spents recorded within a date range by category.
 
@@ -85,7 +88,7 @@ async def read_completed_spents(
     :return: per-category totals with their spents.
     """
     try:
-        return await analytic_service.completed_spents(
+        result = await analytic_service.completed_spents(
             cast(User, user.unwrap()),
             date_from=date_from,
             date_to=date_to,
@@ -94,6 +97,9 @@ async def read_completed_spents(
         )
     except InvalidDateRangeError as exc:
         raise _bad_range() from exc
+    read = CompletedSpentsRead.model_validate(result)
+    _fill_amounts((s for c in read.categories for s in c.spents), result.amounts)
+    return read
 
 
 @router.get("/planned/spents", response_model=PlannedSpentsAnalyticRead)
@@ -104,7 +110,7 @@ async def read_planned_spent_groups(
     scope: str = Query("me", pattern="^(me|family)$"),
     user: RequestUser = Depends(require_auth),
     analytic_service: AnalyticService = Depends(get_analytic_service),
-) -> PlannedSpentsAnalytic:
+) -> PlannedSpentsAnalyticRead:
     """
     Group the spents of a date range under their planned spents.
 
@@ -117,7 +123,7 @@ async def read_planned_spent_groups(
     :return: planned spents with their items and spents, plus ``unknown``.
     """
     try:
-        return await analytic_service.planned_spent_groups(
+        result = await analytic_service.planned_spent_groups(
             cast(User, user.unwrap()),
             date_from=date_from,
             date_to=date_to,
@@ -125,3 +131,15 @@ async def read_planned_spent_groups(
         )
     except InvalidDateRangeError as exc:
         raise _bad_range() from exc
+    read = PlannedSpentsAnalyticRead.model_validate(result)
+    _fill_amounts(
+        chain(read.unknown.spents, *(g.spents for g in read.groups)), result.amounts
+    )
+    return read
+
+
+def _fill_amounts(
+    spents: Iterable[AnalyticSpentRead], amounts: dict[uuid.UUID, Decimal | None]
+) -> None:
+    for spent in spents:
+        spent.profile_currency_amount = amounts.get(spent.id)

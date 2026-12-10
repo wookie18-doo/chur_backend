@@ -83,6 +83,8 @@ class PlannedIncomeCandidateRead(BaseModel):
     account_id: uuid.UUID
     category_id: int
     amount: Decimal
+    currency: str
+    profile_currency_amount: Decimal | None = None
     received_at: date
 
 

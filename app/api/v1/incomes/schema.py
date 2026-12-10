@@ -17,6 +17,8 @@ class IncomeRead(BaseModel):
     account_id: uuid.UUID
     category_id: int
     amount: Decimal
+    currency: str
+    profile_currency_amount: Decimal | None = None
     description: str | None = None
     received_at: date
     visibility: Visibility
@@ -30,6 +32,7 @@ class IncomeCreate(BaseModel):
     account_id: uuid.UUID
     category_id: int
     amount: Decimal
+    currency: str | None = None
     received_at: date
     description: str | None = None
     visibility: Visibility = Visibility.PRIVATE
@@ -41,6 +44,7 @@ class IncomeUpdate(BaseModel):
     account_id: uuid.UUID | None = None
     category_id: int | None = None
     amount: Decimal | None = None
+    currency: str | None = None
     received_at: date | None = None
     description: str | None = None
     visibility: Visibility | None = None

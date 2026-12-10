@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.api.base.base import RequestUser
 from app.api.dependencies.auth import require_auth
 from app.api.dependencies.planned_spents import get_planned_spent_service
+from app.api.dependencies.row_currency import get_row_currency_service
 from app.api.v1.planned_spents.schema import (
     PlannedSpentCreate,
     PlannedSpentItemsAttach,
@@ -13,10 +14,10 @@ from app.api.v1.planned_spents.schema import (
     PlannedSpentSpentsAttach,
     PlannedSpentUpdate,
 )
+from app.api.v1.profile_amounts import with_profile_amounts
 from app.api.v1.spents.schema import SpentRead
 from app.api.v1.wishlists.schema import WishlistItemRead
 from app.db.sql.models.planned_spent import PlannedSpent
-from app.db.sql.models.spent import Spent
 from app.db.sql.models.users import User
 from app.db.sql.models.wishlist import WishlistItem
 from app.services.plan_repeat import InvalidRepeatError, repeat_fields
@@ -26,6 +27,7 @@ from app.services.planned_spent_service import (
     PlannedSpentNotFoundError,
     PlannedSpentService,
 )
+from app.services.row_currency_service import RowCurrencyService
 
 router = APIRouter(prefix="/planned-spents", tags=["planned-spents"])
 
@@ -289,24 +291,26 @@ async def list_planned_spent_spents(
     planned_spent_id: uuid.UUID,
     user: RequestUser = Depends(require_auth),
     planned_spent_service: PlannedSpentService = Depends(get_planned_spent_service),
-) -> list[Spent]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[SpentRead]:
     """
     List the spents attached to a planned spent.
 
     :param planned_spent_id: planned spent to list spents for.
     :param user: the authenticated user.
     :param planned_spent_service: planned spent service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404, if it isn't visible.
     :return: attached spents the user may see, most recent first.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await planned_spent_service.list_spents(
-            cast(User, user.unwrap()), planned_spent_id
-        )
+        spents = await planned_spent_service.list_spents(actor, planned_spent_id)
     except PlannedSpentNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_FOUND
         ) from exc
+    return await with_profile_amounts(currency_service, actor, spents, SpentRead)
 
 
 @router.post("/{planned_spent_id}/spents", response_model=list[SpentRead])
@@ -315,7 +319,8 @@ async def attach_planned_spent_spents(
     payload: PlannedSpentSpentsAttach,
     user: RequestUser = Depends(require_auth),
     planned_spent_service: PlannedSpentService = Depends(get_planned_spent_service),
-) -> list[Spent]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[SpentRead]:
     """
     Attach several existing spents to one planned spent.
 
@@ -323,12 +328,14 @@ async def attach_planned_spent_spents(
     :param payload: ids of the spents to attach.
     :param user: the authenticated user.
     :param planned_spent_service: planned spent service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404/400, see the service's own errors.
     :return: every spent now attached.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await planned_spent_service.attach_spents(
-            cast(User, user.unwrap()), planned_spent_id, payload.spent_ids
+        spents = await planned_spent_service.attach_spents(
+            actor, planned_spent_id, payload.spent_ids
         )
     except PlannedSpentNotFoundError as exc:
         raise HTTPException(
@@ -339,6 +346,7 @@ async def attach_planned_spent_spents(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="spent_ids must only name spents you may edit.",
         ) from exc
+    return await with_profile_amounts(currency_service, actor, spents, SpentRead)
 
 
 @router.delete(

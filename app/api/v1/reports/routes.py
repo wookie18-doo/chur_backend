@@ -54,6 +54,7 @@ async def read_summary(
         total_income=summary.total_income,
         total_spent=summary.total_spent,
         diff=summary.diff,
+        currency=summary.currency,
         total_transferred_to_savings=summary.total_transferred_to_savings,
         by_category=summary.by_category,
         by_account=by_account,

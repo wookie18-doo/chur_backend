@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.api.base.base import RequestUser
 from app.api.dependencies.auth import require_auth
 from app.api.dependencies.planned_incomes import get_planned_income_service
+from app.api.dependencies.row_currency import get_row_currency_service
 from app.api.v1.planned_incomes.schema import (
     PlannedIncomeCandidateRead,
     PlannedIncomeCreate,
@@ -13,7 +14,7 @@ from app.api.v1.planned_incomes.schema import (
     PlannedIncomeRealise,
     PlannedIncomeUpdate,
 )
-from app.db.sql.models.income import Income
+from app.api.v1.profile_amounts import with_profile_amounts
 from app.db.sql.models.planned_income import PlannedIncome
 from app.db.sql.models.users import User
 from app.services.plan_repeat import InvalidRepeatError, repeat_fields
@@ -24,6 +25,7 @@ from app.services.planned_income_service import (
     PlannedIncomeNotFoundError,
     PlannedIncomeService,
 )
+from app.services.row_currency_service import RowCurrencyService
 
 router = APIRouter(prefix="/planned-incomes", tags=["planned-incomes"])
 
@@ -183,24 +185,30 @@ async def list_planned_income_candidates(
     planned_income_id: uuid.UUID,
     user: RequestUser = Depends(require_auth),
     planned_income_service: PlannedIncomeService = Depends(get_planned_income_service),
-) -> list[Income]:
+    currency_service: RowCurrencyService = Depends(get_row_currency_service),
+) -> list[PlannedIncomeCandidateRead]:
     """
     Suggest existing incomes a planned income could plausibly be realised against.
 
     :param planned_income_id: planned income to suggest candidates for.
     :param user: the authenticated user.
     :param planned_income_service: planned income service.
+    :param currency_service: converts amounts into the user's currency.
     :raises HTTPException: 404, if it isn't owned by the user.
     :return: candidate incomes, most recent first.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await planned_income_service.list_realise_candidates(
-            cast(User, user.unwrap()), planned_income_id
+        incomes = await planned_income_service.list_realise_candidates(
+            actor, planned_income_id
         )
     except PlannedIncomeNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Planned income not found."
         ) from exc
+    return await with_profile_amounts(
+        currency_service, actor, incomes, PlannedIncomeCandidateRead
+    )
 
 
 @router.post("/{planned_income_id}/realise", response_model=PlannedIncomeRead)

@@ -6,17 +6,15 @@ from decimal import Decimal
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.dal.account_query import AccountQuery
 from app.dal.planned_spent_query import PlannedSpentQuery
 from app.dal.spent_query import SpentQuery
-from app.dal.user_settings_query import UserSettingsQuery
 from app.dal.wishlist_item_query import WishlistItemQuery
 from app.db.sql.models.enums import PlannedLink
 from app.db.sql.models.planned_spent import PlannedSpent
 from app.db.sql.models.spent import Spent
 from app.db.sql.models.users import User
 from app.db.sql.models.wishlist import WishlistItem
-from app.services.exchange_rate_service import ExchangeRateService
+from app.services.row_currency_service import RowCurrencyService
 from app.services.visibility_service import VisibilityService
 
 
@@ -60,6 +58,7 @@ class CompletedSpents:
     date_to: date
     total: Decimal
     categories: list[CompletedCategory]
+    amounts: dict[uuid.UUID, Decimal | None] = field(default_factory=dict)
 
 
 class AnalyticService:
@@ -77,9 +76,7 @@ class AnalyticService:
         self.spents = SpentQuery(session)
         self.wishlist_items = WishlistItemQuery(session)
         self.planned_spent_queries = PlannedSpentQuery(session)
-        self.accounts = AccountQuery(session)
-        self.user_settings = UserSettingsQuery(session)
-        self.exchange_rates = ExchangeRateService(session)
+        self.row_currency = RowCurrencyService(session)
 
     async def planned_spents(
         self, actor: User, *, date_from: date, date_to: date, scope: str = "me"
@@ -153,6 +150,7 @@ class AnalyticService:
             date_to=date_to,
             planned_link=planned_link,
         )
+        amounts = await self.row_currency.profile_amounts(actor, spents)
         grouped: dict[int, list[Spent]] = defaultdict(list)
         for spent in spents:
             grouped[spent.category_id].append(spent)
@@ -160,7 +158,7 @@ class AnalyticService:
             (
                 CompletedCategory(
                     category_id,
-                    sum((s.amount for s in rows), Decimal(0)),
+                    sum((_counted(amounts[s.id]) for s in rows), Decimal(0)),
                     rows,
                 )
                 for category_id, rows in grouped.items()
@@ -173,6 +171,7 @@ class AnalyticService:
             date_to=date_to,
             total=sum((g.total for g in categories), Decimal(0)),
             categories=categories,
+            amounts=amounts,
         )
 
     async def planned_spent_groups(
@@ -227,7 +226,8 @@ class AnalyticService:
                 spents_by_plan[spent.planned_spent_id].append(spent)
             else:
                 unknown.append(spent)
-        amounts = await self._amounts_in_profile_currency(actor, spents)
+        profile_amounts = await self.row_currency.profile_amounts(actor, spents)
+        amounts = {key: _counted(value) for key, value in profile_amounts.items()}
         groups = []
         for plan in sorted(plans, key=_plan_sort_key):
             plan_spents = spents_by_plan[plan.id]
@@ -252,25 +252,8 @@ class AnalyticService:
             + unknown_total,
             groups=groups,
             unknown=UnknownSpents(total=unknown_total, spents=unknown),
+            amounts=profile_amounts,
         )
-
-    async def _amounts_in_profile_currency(
-        self, actor: User, spents: list[Spent]
-    ) -> dict[uuid.UUID, Decimal]:
-        # A spent whose rate is unavailable counts as zero, not a wrong sum.
-        target = (await self.user_settings.get_or_default(actor.id)).currency
-        currencies: dict[uuid.UUID, str] = {}
-        for account_id in {s.account_id for s in spents}:
-            account = await self.accounts.get(account_id)
-            if account is not None:
-                currencies[account_id] = account.currency
-        amounts: dict[uuid.UUID, Decimal] = {}
-        for spent in spents:
-            converted = await self.exchange_rates.convert(
-                spent.amount, currencies.get(spent.account_id, target), target
-            )
-            amounts[spent.id] = converted if converted is not None else Decimal(0)
-        return amounts
 
 
 @dataclass
@@ -303,8 +286,14 @@ class PlannedSpentsAnalytic:
     spents_total: Decimal
     groups: list[PlannedSpentGroup]
     unknown: UnknownSpents
+    amounts: dict[uuid.UUID, Decimal | None] = field(default_factory=dict)
 
 
 def _plan_sort_key(plan: PlannedSpent) -> tuple[bool, date, str]:
     start = plan.date_from or plan.date_to
     return (start is None, start or date.min, plan.name)
+
+
+def _counted(amount: Decimal | None) -> Decimal:
+    # A spent whose rate is unavailable counts as zero, not a wrong sum.
+    return amount if amount is not None else Decimal(0)

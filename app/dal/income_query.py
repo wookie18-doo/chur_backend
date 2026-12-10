@@ -104,7 +104,7 @@ class IncomeQuery(IncomeDAO):
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> Decimal:
+    ) -> dict[str, Decimal]:
         """
         Sum incomes visible to ``requester_id`` among ``owner_ids``.
 
@@ -114,10 +114,11 @@ class IncomeQuery(IncomeDAO):
         :param owner_ids: owners whose incomes are in scope.
         :param date_from: earliest ``received_at`` to include, inclusive.
         :param date_to: latest ``received_at`` to include, inclusive.
-        :return: the total, ``0`` if nothing matched.
+        :return: mapping of currency to total; currencies with no matching
+            rows are simply absent.
         """
         query = (
-            select(func.coalesce(func.sum(Income.amount), 0))
+            select(Income.currency, func.sum(Income.amount))
             .where(col(Income.user_id).in_(owner_ids))
             .where(
                 or_(
@@ -125,13 +126,14 @@ class IncomeQuery(IncomeDAO):
                     Income.visibility == Visibility.FAMILY,
                 )
             )
+            .group_by(col(Income.currency))
         )
         if date_from is not None:
             query = query.where(col(Income.received_at) >= date_from)
         if date_to is not None:
             query = query.where(col(Income.received_at) <= date_to)
         result = await self.session.exec(query)
-        return result.one()
+        return dict(result.all())
 
     async def sum_by_account(
         self,
@@ -140,7 +142,7 @@ class IncomeQuery(IncomeDAO):
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> dict[uuid.UUID, Decimal]:
+    ) -> dict[tuple[uuid.UUID, str], Decimal]:
         """
         Sum incomes visible to ``requester_id``, grouped by account.
 
@@ -150,11 +152,11 @@ class IncomeQuery(IncomeDAO):
         :param owner_ids: owners whose incomes are in scope.
         :param date_from: earliest ``received_at`` to include, inclusive.
         :param date_to: latest ``received_at`` to include, inclusive.
-        :return: mapping of account id to total; accounts with no
+        :return: mapping of (account id, currency) to total; accounts with no
             matching incomes are simply absent.
         """
         query = (
-            select(Income.account_id, func.sum(Income.amount))
+            select(Income.account_id, Income.currency, func.sum(Income.amount))
             .where(col(Income.user_id).in_(owner_ids))
             .where(
                 or_(
@@ -162,14 +164,14 @@ class IncomeQuery(IncomeDAO):
                     Income.visibility == Visibility.FAMILY,
                 )
             )
-            .group_by(col(Income.account_id))
+            .group_by(col(Income.account_id), col(Income.currency))
         )
         if date_from is not None:
             query = query.where(col(Income.received_at) >= date_from)
         if date_to is not None:
             query = query.where(col(Income.received_at) <= date_to)
         result = await self.session.exec(query)
-        return dict(result.all())
+        return {(acc, cur): total for acc, cur, total in result.all()}
 
     async def sum_for_account(self, account_id: uuid.UUID) -> Decimal:
         """

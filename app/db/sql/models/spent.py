@@ -19,6 +19,16 @@ class Spent(Base, table=True):
     account_id: uuid.UUID = Field(foreign_key="account.id")
     category_id: int = Field(foreign_key="category.id")
     amount: Decimal = Field(sa_column=sa.Column(sa.Numeric(12, 2), nullable=False))
+    # Currency ``amount`` is stored in; the db default only covers legacy rows.
+    currency: str = Field(
+        default="EUR",
+        sa_column=sa.Column(
+            sa.String(3),
+            sa.ForeignKey("currency.code"),
+            nullable=False,
+            server_default="EUR",
+        ),
+    )
     description: str | None = Field(default=None, max_length=500)
     spent_at: date
     visibility: Visibility = Field(default=Visibility.PRIVATE)

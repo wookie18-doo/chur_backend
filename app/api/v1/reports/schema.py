@@ -14,6 +14,7 @@ class AccountFlowRead(BaseModel):
 class ReportSummaryRead(BaseModel):
     """Represents the income/spend diff report returned from the API."""
 
+    currency: str
     total_income: Decimal
     total_spent: Decimal
     diff: Decimal

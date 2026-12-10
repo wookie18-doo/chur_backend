@@ -154,7 +154,7 @@ class SpentQuery(SpentDAO):
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> Decimal:
+    ) -> dict[str, Decimal]:
         """
         Sum spents visible to ``requester_id`` among ``owner_ids``.
 
@@ -164,10 +164,11 @@ class SpentQuery(SpentDAO):
         :param owner_ids: owners whose spents are in scope.
         :param date_from: earliest ``spent_at`` to include, inclusive.
         :param date_to: latest ``spent_at`` to include, inclusive.
-        :return: the total, ``0`` if nothing matched.
+        :return: mapping of currency to total; currencies with no matching
+            rows are simply absent.
         """
         query = (
-            select(func.coalesce(func.sum(Spent.amount), 0))
+            select(Spent.currency, func.sum(Spent.amount))
             .where(col(Spent.user_id).in_(owner_ids))
             .where(
                 or_(
@@ -175,13 +176,14 @@ class SpentQuery(SpentDAO):
                     Spent.visibility == Visibility.FAMILY,
                 )
             )
+            .group_by(col(Spent.currency))
         )
         if date_from is not None:
             query = query.where(col(Spent.spent_at) >= date_from)
         if date_to is not None:
             query = query.where(col(Spent.spent_at) <= date_to)
         result = await self.session.exec(query)
-        return result.one()
+        return dict(result.all())
 
     async def sum_by_category(
         self,
@@ -190,7 +192,7 @@ class SpentQuery(SpentDAO):
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> dict[int, Decimal]:
+    ) -> dict[tuple[int, str], Decimal]:
         """
         Sum spents visible to ``requester_id``, grouped by category.
 
@@ -200,11 +202,11 @@ class SpentQuery(SpentDAO):
         :param owner_ids: owners whose spents are in scope.
         :param date_from: earliest ``spent_at`` to include, inclusive.
         :param date_to: latest ``spent_at`` to include, inclusive.
-        :return: mapping of category id to total; categories with no
+        :return: mapping of (category id, currency) to total; categories with no
             matching spents are simply absent.
         """
         query = (
-            select(Spent.category_id, func.sum(Spent.amount))
+            select(Spent.category_id, Spent.currency, func.sum(Spent.amount))
             .where(col(Spent.user_id).in_(owner_ids))
             .where(
                 or_(
@@ -212,14 +214,14 @@ class SpentQuery(SpentDAO):
                     Spent.visibility == Visibility.FAMILY,
                 )
             )
-            .group_by(col(Spent.category_id))
+            .group_by(col(Spent.category_id), col(Spent.currency))
         )
         if date_from is not None:
             query = query.where(col(Spent.spent_at) >= date_from)
         if date_to is not None:
             query = query.where(col(Spent.spent_at) <= date_to)
         result = await self.session.exec(query)
-        return dict(result.all())
+        return {(cat, cur): total for cat, cur, total in result.all()}
 
     async def sum_by_account(
         self,
@@ -228,7 +230,7 @@ class SpentQuery(SpentDAO):
         *,
         date_from: date | None = None,
         date_to: date | None = None,
-    ) -> dict[uuid.UUID, Decimal]:
+    ) -> dict[tuple[uuid.UUID, str], Decimal]:
         """
         Sum spents visible to ``requester_id``, grouped by account.
 
@@ -238,11 +240,11 @@ class SpentQuery(SpentDAO):
         :param owner_ids: owners whose spents are in scope.
         :param date_from: earliest ``spent_at`` to include, inclusive.
         :param date_to: latest ``spent_at`` to include, inclusive.
-        :return: mapping of account id to total; accounts with no
+        :return: mapping of (account id, currency) to total; accounts with no
             matching spents are simply absent.
         """
         query = (
-            select(Spent.account_id, func.sum(Spent.amount))
+            select(Spent.account_id, Spent.currency, func.sum(Spent.amount))
             .where(col(Spent.user_id).in_(owner_ids))
             .where(
                 or_(
@@ -250,14 +252,14 @@ class SpentQuery(SpentDAO):
                     Spent.visibility == Visibility.FAMILY,
                 )
             )
-            .group_by(col(Spent.account_id))
+            .group_by(col(Spent.account_id), col(Spent.currency))
         )
         if date_from is not None:
             query = query.where(col(Spent.spent_at) >= date_from)
         if date_to is not None:
             query = query.where(col(Spent.spent_at) <= date_to)
         result = await self.session.exec(query)
-        return dict(result.all())
+        return {(acc, cur): total for acc, cur, total in result.all()}
 
     async def sum_for_account(self, account_id: uuid.UUID) -> Decimal:
         """

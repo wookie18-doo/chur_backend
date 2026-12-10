@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.api.base.base import RequestUser
 from app.api.dependencies.auth import require_auth
 from app.api.dependencies.spents import get_spent_service
+from app.api.v1.profile_amounts import with_profile_amounts
 from app.api.v1.spents.schema import (
     SpentCreate,
     SpentDetailRead,
@@ -19,6 +20,11 @@ from app.api.v1.spents.schema import (
 from app.db.sql.models.enums import PlannedLink
 from app.db.sql.models.spent import Spent, SpentItem
 from app.db.sql.models.users import User
+from app.services.account_service import UnsupportedCurrencyError
+from app.services.row_currency_service import (
+    CurrencyConversionUnavailableError,
+    CurrencyWithoutAmountError,
+)
 from app.services.spent_service import (
     InvalidAccountError,
     SpentNotFoundError,
@@ -28,27 +34,15 @@ from app.services.spent_service import (
 router = APIRouter(prefix="/spents", tags=["spents"])
 
 
-def _spent_to_read(spent: Spent, *, item_count: int) -> SpentRead:
-    return SpentRead(
-        id=spent.id,
-        user_id=spent.user_id,
-        account_id=spent.account_id,
-        category_id=spent.category_id,
-        amount=spent.amount,
-        description=spent.description,
-        spent_at=spent.spent_at,
-        visibility=spent.visibility,
-        item_count=item_count,
-        wishlist_item_id=spent.wishlist_item_id,
-        planned_spent_id=spent.planned_spent_id,
-        recurring_occurrence_id=spent.recurring_occurrence_id,
+async def _to_read(
+    spent_service: SpentService, actor: User, spents: list[Spent]
+) -> list[SpentRead]:
+    reads = await with_profile_amounts(
+        spent_service.row_currency, actor, spents, SpentRead
     )
-
-
-async def _to_read(spent_service: SpentService, spents: list[Spent]) -> list[SpentRead]:
     counts = await spent_service.item_counts([spent.id for spent in spents])
     return [
-        _spent_to_read(spent, item_count=counts.get(spent.id, 0)) for spent in spents
+        read.model_copy(update={"item_count": counts.get(read.id, 0)}) for read in reads
     ]
 
 
@@ -89,7 +83,7 @@ async def list_spents(
         planned_spent_id=planned_spent_id,
         planned_link=planned,
     )
-    return await _to_read(spent_service, spents)
+    return await _to_read(spent_service, cast(User, user.unwrap()), spents)
 
 
 @router.post("", response_model=SpentRead, status_code=status.HTTP_201_CREATED)
@@ -97,22 +91,25 @@ async def create_spent(
     payload: SpentCreate,
     user: RequestUser = Depends(require_auth),
     spent_service: SpentService = Depends(get_spent_service),
-) -> Spent:
+) -> SpentRead:
     """
     Log a new spent for the current user.
 
     :param payload: spent-creation payload.
     :param user: the authenticated user.
     :param spent_service: spent service.
-    :raises HTTPException: 400, if ``account_id`` isn't the user's.
+    :raises HTTPException: 400, if ``account_id`` isn't the user's or the
+        currency is unsupported or can't be converted.
     :return: the created spent.
     """
+    actor = cast(User, user.unwrap())
     try:
-        return await spent_service.create(
-            cast(User, user.unwrap()),
+        spent = await spent_service.create(
+            actor,
             account_id=payload.account_id,
             category_id=payload.category_id,
             amount=payload.amount,
+            currency=payload.currency,
             spent_at=payload.spent_at,
             description=payload.description,
             visibility=payload.visibility,
@@ -122,6 +119,13 @@ async def create_spent(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="account_id must name one of your family's accounts.",
         ) from exc
+    except UnsupportedCurrencyError as exc:
+        raise _currency_error("currency must be a supported currency.") from exc
+    except CurrencyConversionUnavailableError as exc:
+        raise _currency_error("No exchange rate for this currency.") from exc
+    except CurrencyWithoutAmountError as exc:
+        raise _currency_error("currency requires amount.") from exc
+    return (await _to_read(spent_service, actor, [spent]))[0]
 
 
 @router.get("/{spent_id}", response_model=SpentDetailRead)
@@ -147,7 +151,8 @@ async def read_spent(
         ) from exc
     items = await spent_service.list_items(cast(User, user.unwrap()), spent_id)
     items_total = await spent_service.items_total(spent_id)
-    base = _spent_to_read(spent, item_count=len(items))
+    base = (await _to_read(spent_service, cast(User, user.unwrap()), [spent]))[0]
+    base = base.model_copy(update={"item_count": len(items)})
     return SpentDetailRead(
         **base.model_dump(),
         items=[SpentItemRead.model_validate(item) for item in items],
@@ -187,7 +192,13 @@ async def update_spent(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="account_id must name one of your family's accounts.",
         ) from exc
-    return (await _to_read(spent_service, [spent]))[0]
+    except UnsupportedCurrencyError as exc:
+        raise _currency_error("currency must be a supported currency.") from exc
+    except CurrencyConversionUnavailableError as exc:
+        raise _currency_error("No exchange rate for this currency.") from exc
+    except CurrencyWithoutAmountError as exc:
+        raise _currency_error("currency requires amount.") from exc
+    return (await _to_read(spent_service, cast(User, user.unwrap()), [spent]))[0]
 
 
 @router.delete("/{spent_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -297,3 +308,7 @@ async def delete_spent_item(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Line item not found."
         ) from exc
+
+
+def _currency_error(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
